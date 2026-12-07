@@ -1,10 +1,14 @@
 name: ci
 
+# Changes to docs, screenshots, specs and the license do not touch the
+# images, so they skip CI. Tag pushes ignore path filters and always build.
 on:
   push:
     branches: [develop]
     tags: ["v*"]
+    paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
 
 jobs:
   vncd:

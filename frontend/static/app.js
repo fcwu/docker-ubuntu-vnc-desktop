@@ -2,7 +2,8 @@
 //
 // Polls /api/state (long polling), asks the server to resize the X screen
 // to the browser window unless RESOLUTION is fixed, keeps the noVNC iframe
-// connected, and optionally plays the FLV stream in video mode.
+// connected, resizes again when the noVNC "Fit desktop to window" button
+// asks, and optionally plays the FLV stream in video mode.
 (function () {
   'use strict';
 
@@ -29,6 +30,8 @@
   let errorCount = 0;
   let timer = null;
   let disconnectedSince = null;
+  let fixedResolution = null;
+  let resizing = false;
   const RELOAD_AFTER_MS = 5000;
 
   if (videoMode) {
@@ -56,6 +59,39 @@
     const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' });
     if (!res.ok) throw new Error(path + ': HTTP ' + res.status);
     return res.json();
+  }
+
+  // Tell noVNC whether its resize button may be used.
+  function tellFrame() {
+    if (fixedResolution === null || !vncFrame.contentWindow) return;
+    vncFrame.contentWindow.postMessage(JSON.stringify({ from: 'vncd', fixedResolution: fixedResolution }),
+      location.origin);
+  }
+
+  // The user confirmed "Fit desktop to window" in noVNC. The X group
+  // restarts; noVNC reconnects on its own, so the frame is not reloaded.
+  async function resizeToWindow() {
+    if (resizing || fixedResolution !== false) return;
+    resizing = true;
+    const { w, h } = frameSize();
+    showError('Resizing the desktop to ' + w + 'x' + h + '...');
+    try {
+      const reset = await getJSON('api/reset', { w: w, h: h });
+      if (reset.code !== 200) {
+        showError(reset.errorMessage || 'Resize failed');
+      } else {
+        showError('');
+        // The stream captured the old screen.
+        if (videoMode) {
+          videoState = 'stopped';
+          reconnect(false);
+        }
+      }
+    } catch (e) {
+      showError('Resize failed: ' + e.message);
+    } finally {
+      resizing = false;
+    }
   }
 
   function countError() {
@@ -117,6 +153,8 @@
       }
       errorCount = 0;
       stateID = body.data.id;
+      fixedResolution = !!body.data.config.fixedResolution;
+      tellFrame();
 
       // Images built without ffmpeg have no stream: fall back to VNC.
       if (videoMode && body.data.config.videoAvailable === false) {
@@ -158,6 +196,11 @@
     if (data.from === 'novnc' && data.state) {
       vncState = data.state;
       disconnectedSince = vncState === 'disconnected' ? Date.now() : null;
+      tellFrame();
+    }
+    if (data.from === 'novnc' && data.action === 'resize' &&
+        event.source === vncFrame.contentWindow && event.origin === location.origin) {
+      resizeToWindow();
     }
     if (data.from === 'flvjs' && data.type === 'event') {
       if (data.eventName === 'onSourceOpen') videoState = 'running';

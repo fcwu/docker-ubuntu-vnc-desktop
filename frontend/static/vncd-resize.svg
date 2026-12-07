@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Fit desktop to window: a monitor with arrows out to both sides. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 25 25">
+  <g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2" y="3.5" width="21" height="14" rx="2.5"/>
+    <path d="M9 21.5h7M12.5 17.5v4"/>
+  </g>
+  <g fill="#ffffff" stroke="#ffffff" stroke-width="1" stroke-linejoin="round">
+    <path d="M6 10.5l3-2.5v5z"/>
+    <path d="M19 10.5l-3-2.5v5z"/>
+  </g>
+  <path d="M8.5 10.5h8" stroke="#ffffff" stroke-width="1.5"/>
+</svg>

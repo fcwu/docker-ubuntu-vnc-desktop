@@ -136,9 +136,9 @@ jobs:
           docker push "$IMAGE:$TAG-video-$ARCH"
 
   # Merge the per-architecture tags into multi-arch tags:
-  # <distro>-<version>-<flavor>[-video], and latest = ubuntu-24.04-xfce4.
-  # A v* git tag publishes <release>-<distro>-<version>-<flavor>[-video] and
-  # <release> for ubuntu-24.04-xfce4 of that release; it does not move latest.
+  # <distro>-<version>-<flavor>[-video]. A v* git tag publishes
+  # <release>-<distro>-<version>-<flavor>[-video] instead. The publish-head
+  # job adds latest or <release>.
   publish:
     needs: image
     if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
@@ -168,11 +168,38 @@ jobs:
           version=""
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           for t in "$tag" "$tag-video"; do
-            extra=()
-            if [ "$t" = ubuntu-24.04-xfce4 ]; then
-              if [ -n "$version" ]; then extra=(-t "$IMAGE:$version"); else extra=(-t "$IMAGE:latest"); fi
-            fi
             if [ -n "$version" ]; then t="$version-$t"; fi
-            docker buildx imagetools create -t "$IMAGE:$t" "${extra[@]}" \
+            docker buildx imagetools create -t "$IMAGE:$t" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
           done
+
+  # latest (develop) or <release> (v* git tag) = ubuntu-24.04-xfce4, pushed
+  # after every other tag: the package page lists tags newest first and uses
+  # the newest in its docker pull line. The created annotation gives the index
+  # its own digest, so the page shows it as a new version on every run.
+  publish-head:
+    needs: publish
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: latest or release tag
+        run: |
+          src=ubuntu-24.04-xfce4
+          dst=latest
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            dst="${GITHUB_REF_NAME#v}"
+            src="$dst-$src"
+          fi
+          docker buildx imagetools create -t "$IMAGE:$dst" \
+            --annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$IMAGE:$src-amd64" "$IMAGE:$src-arm64"

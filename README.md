@@ -16,7 +16,6 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 - [Screen Resolution](#screen-resolution)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
 - [Extra programs](#extra-programs)
-- [Build the image](#build-the-image)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [License](#license)
 
@@ -48,7 +47,7 @@ The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu D
 
 <img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
 
-Every tag has a `-video` variant, e.g. `ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs.
+Every tag has a `-video` variant, e.g. `ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
 These tags follow `develop`. Each release also publishes fixed tags with the version in front, e.g. `3.0.0-ubuntu-24.04-gnome` and `3.0.0-debian-13-xfce4-video`; `3.0.0` is `3.0.0-ubuntu-24.04-xfce4`. Pin one of them to stay on a release.
 
@@ -173,7 +172,7 @@ docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/
 
 where `--device /dev/snd -e ALSADEV=hw:2,0` means to grant sound device to container and set basic ASLA config to use card 2.
 
-Video mode needs ffmpeg, which the default image leaves out. Use a `-video` tag as above, or build with `--build-arg VIDEO=true` (see [Build the image](#build-the-image)).
+Video mode needs ffmpeg, which the default image leaves out. Use a `-video` tag as above, or build with `--build-arg VIDEO=true` (see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run)).
 
 Launch a browser with URL http://127.0.0.1:6080/?video, where `video` means to start with video mode (the screen is streamed as H.264 with sound; keyboard and mouse still go through VNC). Click the page once so the browser allows audio. Now you can start Chromium from the applications menu (Internet -> Web Browser (Sound)) and try to play some video. On an image without ffmpeg, `?video` shows the normal VNC view.
 
@@ -197,28 +196,6 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 ```
 
 To run a command once when the desktop starts, put a `.desktop` file in `~/.config/autostart` of the desktop user.
-
-## Build the image
-
-| Build argument | Default | Values |
-|---|---|---|
-| `BASE_IMAGE` | `ubuntu:24.04` | `ubuntu:24.04`, `ubuntu:26.04`, `debian:13` |
-| `FLAVOR` | `xfce4` | `xfce4`, `gnome` (not on `ubuntu:26.04`) |
-| `VIDEO` | `false` | `true` installs ffmpeg for video mode |
-
-```shell
-make build BASE_IMAGE=debian:13 FLAVOR=xfce4 VIDEO=true
-make run
-```
-
-or with Docker directly:
-
-```shell
-docker build --build-arg BASE_IMAGE=debian:13 --build-arg FLAVOR=gnome -t desktop .
-docker buildx build --platform linux/amd64,linux/arm64 -t <repo>:<tag> --push .
-```
-
-`make test` runs the `vncd` tests in a Rust container. See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Troubleshooting and FAQ
 

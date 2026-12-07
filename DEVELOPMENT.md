@@ -23,10 +23,23 @@ With a local toolchain: `cd vncd && cargo test`.
 
 ## Build and run
 
+| Build argument | Default | Values |
+|---|---|---|
+| `BASE_IMAGE` | `ubuntu:24.04` | `ubuntu:24.04`, `ubuntu:26.04`, `debian:13` |
+| `FLAVOR` | `xfce4` | `xfce4`, `gnome` (not on `ubuntu:26.04`) |
+| `VIDEO` | `false` | `true` installs ffmpeg for video mode |
+
 ```
-make build BASE_IMAGE=ubuntu:24.04 FLAVOR=xfce4
+make build BASE_IMAGE=debian:13 FLAVOR=xfce4 VIDEO=true
 make run
 make shell
+```
+
+or with Docker directly:
+
+```
+docker build --build-arg BASE_IMAGE=debian:13 --build-arg FLAVOR=gnome -t desktop .
+docker buildx build --platform linux/amd64,linux/arm64 -t <repo>:<tag> --push .
 ```
 
 ## Change the frontend in a running container

@@ -13,7 +13,7 @@
 ## 3. Web client
 
 - [x] 3.1 `vncd-hook.js`: channel with reconnect, detach noVNC RFB clipboard listeners, panel send/receive, focus read and desktop write with the `lastSynced`/`pendingWrite` rules; `allow="clipboard-read; clipboard-write"` on the iframe
-- [ ] 3.2 Verify in Chrome on macOS with `localhost`: ASCII and Chinese text both ways, screenshots under `screenshots/`
+- [x] 3.2 Verify in Chrome on macOS with `localhost`: ASCII and Chinese text both ways, screenshots under `screenshots/`
 - [x] 3.3 Verify the panel path both ways with Chinese text
 
 ## 4. Docs and checks

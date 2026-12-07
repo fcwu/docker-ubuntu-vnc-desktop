@@ -15,7 +15,6 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 - [HTTP Base Authentication](#http-base-authentication)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
-- [Default Desktop User](#default-desktop-user)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
 - [Extra programs](#extra-programs)
 - [Environment variables](#environment-variables)
@@ -155,14 +154,6 @@ You may choose a fixed resolution by passing `RESOLUTION` environment variable; 
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
 
-## Default Desktop User
-
-The default user is `root`. You may change the user and password respectively by `USER` and `PASSWORD` environment variable. The user is created on first start with `sudo` rights, and the window manager and desktop run as this user. For example,
-
-```shell
-docker run -p 6080:80 -e USER=doro -e PASSWORD=password -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
-```
-
 ## Sound (Preview version and Linux only)
 
 It only works in Linux. 
@@ -210,7 +201,7 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `USER` | `root` | Desktop user, created on first start |
+| `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
 | `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
 | `VNC_PASSWORD` | | Password for VNC clients and the web client |
 | `HTTP_PASSWORD` | | Enables HTTP basic authentication with user `USER` |

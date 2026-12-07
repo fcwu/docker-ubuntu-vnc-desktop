@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use crate::clipboard::ClipboardHub;
 use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
@@ -62,6 +63,8 @@ impl Desktop for SupervisedDesktop {
 pub struct AppState {
     pub cfg: Config,
     pub desktop: Arc<dyn Desktop>,
+    /// Clipboard text shared by `/api/clipboard` and the X bridge.
+    pub clipboard: Arc<ClipboardHub>,
     event: watch::Sender<u64>,
     resolution: Mutex<Resolution>,
     size_changed_count: AtomicU32,
@@ -100,6 +103,7 @@ impl AppState {
             resolution: Mutex::new(cfg.initial_resolution()),
             cfg,
             desktop,
+            clipboard: ClipboardHub::new(),
             event,
             size_changed_count: AtomicU32::new(0),
             health: AtomicBool::new(false),

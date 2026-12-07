@@ -24,6 +24,7 @@ use tower::{Layer, ServiceExt as _};
 use tower_http::services::ServeDir;
 use tracing::{info, warn};
 
+use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, DISPLAY, Resolution, VNC_PORT};
 use crate::procs;
 use crate::state::{AppState, ResetOutcome};
@@ -131,6 +132,7 @@ pub fn app(
         .route("/api/live.flv", get(live_flv))
         .route("/resize", get(resize))
         .route("/websockify", get(websockify))
+        .route("/api/clipboard", get(clipboard_ws))
         .fallback_service(frontend)
         .with_state(ctx);
     if let Some(a) = auth {
@@ -216,6 +218,59 @@ async fn resize(State(ctx): State<Ctx>) -> Html<&'static str> {
         "<html><head><script type=\"text/javascript\">var h=window.location.href;\
          window.location.href=h.substring(0,h.length-6);</script></head></html>",
     )
+}
+
+async fn clipboard_ws(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
+    let hub = ctx.state.clipboard.clone();
+    // Room for JSON escaping; larger text is rejected after parsing.
+    ws.max_message_size(8 * clipboard::MAX_TEXT_BYTES)
+        .on_upgrade(move |ws| clipboard_session(ws, hub))
+}
+
+/// One browser connection to the clipboard: send the current text, then
+/// relay changes both ways until either side closes.
+async fn clipboard_session(ws: WebSocket, hub: Arc<ClipboardHub>) {
+    let id = hub.new_client();
+    // Subscribe before reading the current text so no change is missed.
+    let mut changes = hub.subscribe();
+    let (mut tx, mut rx) = ws.split();
+    let initial = clipboard::server_message(&hub.current(), true);
+    if tx.send(Message::Text(initial.into())).await.is_err() {
+        return;
+    }
+    let up = async {
+        while let Some(Ok(msg)) = rx.next().await {
+            match msg {
+                Message::Text(t) => match clipboard::parse_client_message(&t) {
+                    Some(text) => {
+                        hub.set(&text, Origin::Browser(id));
+                    }
+                    None => warn!("clipboard: ignoring an invalid or oversized message"),
+                },
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let down = async {
+        loop {
+            let text = match changes.recv().await {
+                Ok(c) if c.origin == Origin::Browser(id) => continue,
+                Ok(c) => c.text,
+                // Missed some changes: the latest text is what matters.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => hub.current(),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            let msg = clipboard::server_message(&text, false);
+            if tx.send(Message::Text(msg.into())).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
 }
 
 async fn websockify(ws: WebSocketUpgrade) -> Response {
@@ -680,5 +735,103 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("h.length-6"));
         assert_eq!(state.snapshot().config.size_changed_count, 0);
+    }
+
+    async fn serve(svc: axum::routing::RouterIntoService<Body>) -> std::net::SocketAddr {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(l, tower::make::Shared::new(svc)).await.unwrap();
+        });
+        addr
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn ws_connect(addr: std::net::SocketAddr, path: &str) -> Ws {
+        tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn ws_next(ws: &mut Ws) -> serde_json::Value {
+        use tokio_tungstenite::tungstenite::Message as M;
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("message in time")
+                .unwrap()
+                .unwrap();
+            if let M::Text(t) = m {
+                return serde_json::from_str(&t).unwrap();
+            }
+        }
+    }
+
+    async fn ws_send(ws: &mut Ws, text: &str) {
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn clipboard_channel() {
+        use crate::clipboard::Origin;
+        let (state, _, _d) = setup(&[("RELATIVE_URL_ROOT", "approot")]);
+        state.clipboard.set("你好", Origin::Desktop);
+        let addr = serve(app(state.clone(), None)).await;
+
+        let mut a = ws_connect(addr, "/api/clipboard").await;
+        assert_eq!(
+            ws_next(&mut a).await,
+            json!({"text": "你好", "initial": true})
+        );
+        let mut b = ws_connect(addr, "/approot/api/clipboard").await;
+        assert_eq!(ws_next(&mut b).await["initial"], true);
+
+        // Browser to desktop: the hub sees it, the other client gets it,
+        // the sender does not get an echo.
+        let mut x = state.clipboard.subscribe();
+        ws_send(&mut a, r#"{"text":"中文 hello"}"#).await;
+        let c = tokio::time::timeout(Duration::from_secs(5), x.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&*c.text, "中文 hello");
+        assert!(matches!(c.origin, Origin::Browser(_)));
+        assert_eq!(
+            ws_next(&mut b).await,
+            json!({"text": "中文 hello", "initial": false})
+        );
+
+        // Malformed and oversized messages leave the connection open.
+        ws_send(&mut a, "garbage").await;
+        let big = crate::clipboard::server_message(
+            &"a".repeat(crate::clipboard::MAX_TEXT_BYTES + 1),
+            false,
+        );
+        ws_send(&mut a, &big).await;
+        assert_eq!(&*state.clipboard.current(), "中文 hello");
+
+        // Desktop to browser reaches both clients, including the earlier sender.
+        state.clipboard.set("桌面 desktop", Origin::Desktop);
+        assert_eq!(
+            ws_next(&mut a).await,
+            json!({"text": "桌面 desktop", "initial": false})
+        );
+        assert_eq!(ws_next(&mut b).await["text"], "桌面 desktop");
+    }
+
+    #[tokio::test]
+    async fn clipboard_requires_auth() {
+        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
+        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        assert_eq!(
+            get(&public, "/api/clipboard", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

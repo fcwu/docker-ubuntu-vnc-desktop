@@ -136,7 +136,13 @@ To serve the desktop under a sub-path such as `https://example.com/desk/`, start
 
 ## Screen Resolution
 
-The Resolution of virtual desktop adapts browser window size when first connecting the server. After resizing the browser window, open `http://127.0.0.1:6080/resize` to fit the desktop to the new size; this restarts the desktop session. You may choose a fixed resolution by passing `RESOLUTION` environment variable, for example
+The Resolution of virtual desktop adapts browser window size when first connecting the server.
+
+After resizing the browser window, click the **Fit desktop to window** button in the noVNC control bar on the left (below the full screen button). A dialog shows the current and the new size; choose **Resize** to apply it or **Cancel** to keep the current size. The client reconnects by itself, without reloading the page.
+
+Resizing restarts the desktop (Xvfb, the desktop session and x11vnc), so every open window closes and unsaved work is lost. Programs without a window keep running, and [extra programs](#extra-programs) start again on their own. The same restart happens when you open `http://127.0.0.1:6080/resize` or call `/api/reset?w=WIDTH&h=HEIGHT` directly.
+
+You may choose a fixed resolution by passing `RESOLUTION` environment variable; the button is then disabled. For example
 
 ```shell
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop

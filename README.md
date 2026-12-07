@@ -16,7 +16,6 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Default Desktop User](#default-desktop-user)
-- [Deploy to a subdirectory (relative url root)](#deploy-to-a-subdirectory-relative-url-root)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
 - [Extra programs](#extra-programs)
 - [Environment variables](#environment-variables)
@@ -132,7 +131,15 @@ server {
 
 **Cloudflare Tunnel** (`cloudflared`) needs no certificate or open port: point a public hostname at the container's HTTP service, for example `http://desktop:80`. WebSockets pass through without extra settings. Protect the hostname with Cloudflare Access or `HTTP_PASSWORD`, since the desktop is otherwise open to anyone with the URL.
 
-To serve the desktop under a sub-path such as `https://example.com/desk/`, start the container with `RELATIVE_URL_ROOT=desk` and forward `/desk/` unchanged (without stripping the prefix).
+### Serving under a sub-path
+
+To serve the desktop under a sub-path such as `https://example.com/desk/`, set `RELATIVE_URL_ROOT` to the path without leading or trailing slashes, and have the proxy forward `/desk/` unchanged, without stripping the prefix:
+
+```shell
+docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+```
+
+The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
 
 ## Screen Resolution
 
@@ -155,16 +162,6 @@ The default user is `root`. You may change the user and password respectively by
 ```shell
 docker run -p 6080:80 -e USER=doro -e PASSWORD=password -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
-
-## Deploy to a subdirectory (relative url root)
-
-You may deploy this application to a subdirectory, for example `/some-prefix/`. You then can access application by `http://127.0.0.1:6080/some-prefix/`. This can be specified using the `RELATIVE_URL_ROOT` configuration option like this
-
-```shell
-docker run -p 6080:80 -e RELATIVE_URL_ROOT=some-prefix ghcr.io/fcwu/docker-ubuntu-vnc-desktop
-```
-
-NOTE: this variable should not have any leading and trailing splash (/)
 
 ## Sound (Preview version and Linux only)
 

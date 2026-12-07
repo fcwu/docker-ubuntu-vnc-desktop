@@ -1,0 +1,684 @@
+//! HTTP gateway: web client, API, VNC WebSocket bridge and FLV stream.
+
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::get;
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use subtle::ConstantTimeEq;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tower::{Layer, ServiceExt as _};
+use tower_http::services::ServeDir;
+use tracing::{info, warn};
+
+use crate::config::{Config, DISPLAY, Resolution, VNC_PORT};
+use crate::procs;
+use crate::state::{AppState, ResetOutcome};
+
+pub const STATE_WAIT: Duration = Duration::from_secs(30);
+pub const RESET_WAIT: Duration = Duration::from_secs(40);
+
+#[derive(Clone)]
+struct Ctx {
+    state: Arc<AppState>,
+}
+
+/// Credentials checked on the public listeners.
+#[derive(Clone)]
+pub struct BasicAuth {
+    expected: Vec<u8>,
+}
+
+impl BasicAuth {
+    pub fn from_config(cfg: &Config) -> Option<Self> {
+        cfg.http_password.as_ref().map(|pw| Self {
+            expected: format!("{}:{}", cfg.user, pw).into_bytes(),
+        })
+    }
+
+    fn check(&self, headers: &HeaderMap) -> bool {
+        let Some(value) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return false;
+        };
+        let Some(encoded) = value
+            .strip_prefix("Basic ")
+            .or_else(|| value.strip_prefix("basic "))
+        else {
+            return false;
+        };
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) else {
+            return false;
+        };
+        decoded.len() == self.expected.len() && bool::from(decoded.ct_eq(&self.expected))
+    }
+}
+
+async fn require_auth(State(auth): State<BasicAuth>, req: Request, next: Next) -> Response {
+    if auth.check(req.headers()) {
+        return next.run(req).await;
+    }
+    let mut res = StatusCode::UNAUTHORIZED.into_response();
+    res.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Basic realm=\"Private Property\""),
+    );
+    res
+}
+
+/// Map a request path onto the router's paths: strip `RELATIVE_URL_ROOT`
+/// and send any `.../websockify` to `/websockify`, the way the nginx
+/// configuration of the previous image did.
+pub fn rewrite_path(path: &str, root: Option<&str>) -> String {
+    let mut p = path.to_string();
+    if let Some(root) = root {
+        let prefix = format!("/{root}");
+        if p == prefix {
+            p = "/".into();
+        } else if let Some(rest) = p.strip_prefix(&prefix).filter(|r| r.starts_with('/')) {
+            p = rest.to_string();
+        }
+    }
+    if p.ends_with("/websockify") {
+        return "/websockify".into();
+    }
+    if let Some(i) = p.find("/api/") {
+        return p[i..].to_string();
+    }
+    p
+}
+
+fn rewrite_uri(uri: &Uri, root: Option<&str>) -> Option<Uri> {
+    let new_path = rewrite_path(uri.path(), root);
+    if new_path == uri.path() {
+        return None;
+    }
+    let pq = match uri.query() {
+        Some(q) => format!("{new_path}?{q}"),
+        None => new_path,
+    };
+    pq.parse().ok()
+}
+
+/// Build the service for one listener.
+pub fn app(
+    state: Arc<AppState>,
+    auth: Option<BasicAuth>,
+) -> axum::routing::RouterIntoService<Body> {
+    let ctx = Ctx {
+        state: state.clone(),
+    };
+    let frontend = ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true);
+    let mut router = Router::new()
+        .route("/api/state", get(api_state))
+        .route("/api/health", get(api_health))
+        .route("/api/reset", get(api_reset))
+        .route("/api/live.flv", get(live_flv))
+        .route("/resize", get(resize))
+        .route("/websockify", get(websockify))
+        .fallback_service(frontend)
+        .with_state(ctx);
+    if let Some(a) = auth {
+        router = router.layer(middleware::from_fn_with_state(a, require_auth));
+    }
+    let root = state.cfg.relative_url_root.clone();
+    // Rewriting has to happen before routing, so it wraps the router.
+    let rewrite = tower::layer::layer_fn(move |svc: Router| {
+        let root = root.clone();
+        svc.map_request(move |mut req: Request| {
+            if let Some(uri) = rewrite_uri(req.uri(), root.as_deref()) {
+                *req.uri_mut() = uri;
+            }
+            req
+        })
+    });
+    Router::new()
+        .fallback_service(rewrite.layer(router))
+        .into_service()
+}
+
+#[derive(Deserialize)]
+struct StateQuery {
+    id: Option<i64>,
+    video: Option<String>,
+}
+
+async fn api_state(State(ctx): State<Ctx>, Query(q): Query<StateQuery>) -> Json<serde_json::Value> {
+    ctx.state.wait(q.id.unwrap_or(-1), STATE_WAIT).await;
+    ctx.state
+        .switch_video(q.video.as_deref() == Some("true"))
+        .await;
+    ctx.state.refresh_health();
+    Json(json!({ "code": 200, "data": ctx.state.snapshot() }))
+}
+
+async fn api_health(State(ctx): State<Ctx>) -> Response {
+    if ctx.state.refresh_health() {
+        "success".into_response()
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "unhealthy").into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct ResetQuery {
+    w: Option<String>,
+    h: Option<String>,
+}
+
+async fn api_reset(State(ctx): State<Ctx>, Query(q): Query<ResetQuery>) -> Json<serde_json::Value> {
+    let size = match (q.w, q.h) {
+        (Some(w), Some(h)) => {
+            let parsed = w
+                .parse::<u32>()
+                .ok()
+                .zip(h.parse::<u32>().ok())
+                .map(|(w, h)| Resolution::new(w, h));
+            match parsed {
+                Some(Ok(r)) => Some(r),
+                Some(Err(e)) => return Json(json!({ "code": 400, "errorMessage": e.to_string() })),
+                None => {
+                    return Json(
+                        json!({ "code": 400, "errorMessage": "w and h must be integers" }),
+                    );
+                }
+            }
+        }
+        _ => None,
+    };
+    match ctx.state.reset(size, RESET_WAIT).await {
+        ResetOutcome::Ready => Json(json!({ "code": 200 })),
+        ResetOutcome::NotReady => Json(json!({
+            "code": 500,
+            "errorMessage": "service is not ready, please restart container",
+        })),
+    }
+}
+
+async fn resize(State(ctx): State<Ctx>) -> Html<&'static str> {
+    ctx.state.reset_size_count();
+    Html(
+        "<html><head><script type=\"text/javascript\">var h=window.location.href;\
+         window.location.href=h.substring(0,h.length-6);</script></head></html>",
+    )
+}
+
+async fn websockify(ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["binary"]).on_upgrade(bridge)
+}
+
+async fn bridge(ws: WebSocket) {
+    let tcp = match TcpStream::connect(("127.0.0.1", VNC_PORT)).await {
+        Ok(t) => t,
+        Err(e) => {
+            warn!("websockify: cannot connect to VNC server: {e}");
+            return;
+        }
+    };
+    let _ = tcp.set_nodelay(true);
+    let (mut tcp_rd, mut tcp_wr) = tcp.into_split();
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let up = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            match msg {
+                Message::Binary(b) => {
+                    if tcp_wr.write_all(&b).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = tcp_wr.shutdown().await;
+    };
+    let down = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match tcp_rd.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if ws_tx
+                        .send(Message::Binary(buf[..n].to_vec().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    // Whichever side closes first ends the bridge.
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
+}
+
+/// ffmpeg arguments for the FLV stream. `audio` is the ALSA capture device.
+pub fn ffmpeg_args(res: Resolution, audio: Option<&str>) -> Vec<String> {
+    const FPS: &str = "20";
+    let w = res.width - res.width % 2;
+    let h = res.height - res.height % 2;
+    let pixels = u64::from(w) * u64::from(h);
+    // Bitrate factor from the original implementation (720p ≈ 3.5 Mbit/s).
+    let maxrate = pixels / 265;
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |v: &[&str]| a.extend(v.iter().map(|s| s.to_string()));
+    push(&["-hide_banner", "-loglevel", "error"]);
+    if let Some(dev) = audio {
+        push(&["-f", "alsa", "-i", dev]);
+    }
+    push(&[
+        "-video_size",
+        &format!("{w}x{h}"),
+        "-framerate",
+        FPS,
+        "-f",
+        "x11grab",
+        "-draw_mouse",
+        "1",
+        "-i",
+        DISPLAY,
+    ]);
+    push(&[
+        "-r",
+        FPS,
+        "-g",
+        FPS,
+        "-flags:v",
+        "+global_header",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+    ]);
+    push(&["-pix_fmt", "yuv420p", "-bsf:v", "dump_extra=freq=keyframe"]);
+    push(&[
+        "-maxrate",
+        &format!("{maxrate}k"),
+        "-bufsize",
+        &format!("{}k", maxrate / 3),
+    ]);
+    if audio.is_some() {
+        push(&["-ar", "44100", "-c:a", "libmp3lame"]);
+    }
+    push(&["-tune", "zerolatency", "-f", "flv", "pipe:1"]);
+    a
+}
+
+const FLV_STALL_SECS: u64 = 10;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+struct KillOnDrop(nix::unistd::Pid);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        info!("live.flv: stopping ffmpeg pid {}", self.0);
+        procs::signal_group(self.0, nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
+async fn live_flv(State(ctx): State<Ctx>) -> Response {
+    let Some(ffmpeg) = ctx.state.cfg.ffmpeg.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": 503,
+                "errorMessage": "video mode needs ffmpeg; build the image with --build-arg VIDEO=true"
+            })),
+        )
+            .into_response();
+    };
+    let audio = std::path::Path::new("/dev/snd")
+        .exists()
+        .then(|| ctx.state.cfg.alsa_capture_device());
+    let args = ffmpeg_args(ctx.state.resolution(), audio.as_deref());
+    info!("live.flv: ffmpeg {}", args.join(" "));
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(&args)
+        .env("DISPLAY", DISPLAY)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let mut sp = match procs::spawn(&mut cmd, None) {
+        Ok(sp) => sp,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "code": 500, "errorMessage": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let guard = KillOnDrop(sp.pid);
+    // A client that stops reading without closing the socket (seen with
+    // Chrome after leaving the page) only stalls the stream, so the drop
+    // guard never runs. Stop ffmpeg when nobody pulled data for a while.
+    let last_read = Arc::new(AtomicU64::new(now_secs()));
+    tokio::spawn({
+        let last_read = last_read.clone();
+        let pid = sp.pid;
+        let mut exit = sp.exit;
+        async move {
+            loop {
+                tokio::select! {
+                    _ = &mut exit => return,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                        if now_secs().saturating_sub(last_read.load(Ordering::Relaxed)) > FLV_STALL_SECS {
+                            warn!("live.flv: client stopped reading, stopping ffmpeg pid {pid}");
+                            procs::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let stdout = sp.child.stdout.take().expect("stdout is piped");
+    let pipe = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout.into()) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let stream = tokio_util::io::ReaderStream::new(pipe).map(move |chunk| {
+        let _keep = &guard;
+        last_read.store(now_secs(), Ordering::Relaxed);
+        chunk
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "video/x-flv"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Desktop;
+    use futures_util::future::BoxFuture;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn path_rewriting() {
+        assert_eq!(rewrite_path("/", None), "/");
+        assert_eq!(rewrite_path("/websockify", None), "/websockify");
+        assert_eq!(rewrite_path("/any/thing/websockify", None), "/websockify");
+        assert_eq!(rewrite_path("/approot/", Some("approot")), "/");
+        assert_eq!(rewrite_path("/approot", Some("approot")), "/");
+        assert_eq!(
+            rewrite_path("/approot/api/state", Some("approot")),
+            "/api/state"
+        );
+        assert_eq!(
+            rewrite_path("/approot/static/app.js", Some("approot")),
+            "/static/app.js"
+        );
+        assert_eq!(rewrite_path("/approotx/a", Some("approot")), "/approotx/a");
+        assert_eq!(rewrite_path("/x/api/health", None), "/api/health");
+        assert_eq!(rewrite_path("/approot/resize", Some("approot")), "/resize");
+    }
+
+    #[test]
+    fn ffmpeg_arguments() {
+        let a = ffmpeg_args(
+            Resolution {
+                width: 1281,
+                height: 721,
+            },
+            None,
+        );
+        let s = a.join(" ");
+        assert!(s.contains("-video_size 1280x720"));
+        assert!(!s.contains("alsa"));
+        assert!(s.ends_with("-f flv pipe:1"));
+        let s = ffmpeg_args(
+            Resolution {
+                width: 1280,
+                height: 720,
+            },
+            Some("hw:2,1"),
+        )
+        .join(" ");
+        assert!(s.contains("-f alsa -i hw:2,1"));
+        assert!(s.contains("-c:a libmp3lame"));
+        assert!(
+            s.find("alsa").unwrap() < s.find("x11grab").unwrap(),
+            "audio input comes first"
+        );
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        healthy: AtomicBool,
+        restarts: Mutex<Vec<Resolution>>,
+        video: Mutex<Vec<bool>>,
+    }
+
+    impl Desktop for Fake {
+        fn healthy(&self) -> bool {
+            self.healthy.load(Ordering::SeqCst)
+        }
+        fn restart(&self, res: Resolution) -> BoxFuture<'_, ()> {
+            self.restarts.lock().unwrap().push(res);
+            Box::pin(async {})
+        }
+        fn set_video(&self, on: bool) -> BoxFuture<'_, ()> {
+            self.video.lock().unwrap().push(on);
+            Box::pin(async {})
+        }
+    }
+
+    fn setup(vars: &[(&str, &str)]) -> (Arc<AppState>, Arc<Fake>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html>client</html>").unwrap();
+        let mut m: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        m.insert("VNCD_FRONTEND_DIR".into(), dir.path().display().to_string());
+        let cfg = Config::from_lookup(|k| m.get(k).cloned()).unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.healthy.store(true, Ordering::SeqCst);
+        (AppState::new(cfg, fake.clone()), fake, dir)
+    }
+
+    /// A directory holding an executable `ffmpeg`, for use as `PATH`.
+    fn fake_ffmpeg_dir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ff = dir.path().join("ffmpeg");
+        std::fs::write(&ff, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&ff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    async fn get(
+        svc: &axum::routing::RouterIntoService<Body>,
+        uri: &str,
+        auth: Option<&str>,
+    ) -> (StatusCode, String) {
+        let mut req = Request::builder().uri(uri);
+        if let Some(a) = auth {
+            let enc = base64::engine::general_purpose::STANDARD.encode(a);
+            req = req.header(header::AUTHORIZATION, format!("Basic {enc}"));
+        }
+        let res = svc
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn static_and_prefix() {
+        let (state, _, _d) = setup(&[("RELATIVE_URL_ROOT", "approot")]);
+        let svc = app(state, None);
+        assert_eq!(
+            get(&svc, "/", None).await,
+            (StatusCode::OK, "<html>client</html>".into())
+        );
+        assert_eq!(get(&svc, "/approot/", None).await.1, "<html>client</html>");
+        assert_eq!(
+            get(&svc, "/approot/api/health", None).await,
+            (StatusCode::OK, "success".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn basic_auth() {
+        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
+        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        let (status, _) = get(&public, "/", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            get(&public, "/", Some("root:wrong")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(get(&public, "/", Some("root:pw")).await.0, StatusCode::OK);
+        assert_eq!(
+            get(&public, "/websockify", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let internal = app(state, None);
+        assert_eq!(
+            get(&internal, "/api/health", None).await,
+            (StatusCode::OK, "success".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn health_unavailable() {
+        let (state, fake, _d) = setup(&[]);
+        fake.healthy.store(false, Ordering::SeqCst);
+        let svc = app(state, None);
+        assert_eq!(
+            get(&svc, "/api/health", None).await,
+            (StatusCode::SERVICE_UNAVAILABLE, "unhealthy".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn state_long_polling() {
+        let ff = fake_ffmpeg_dir();
+        let path = ff.path().display().to_string();
+        let (state, fake, _d) = setup(&[("RESOLUTION", "800x600"), ("PATH", &path)]);
+        let svc = app(state.clone(), None);
+        let (_, body) = get(&svc, "/api/state?id=-1", None).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], 200);
+        assert_eq!(v["data"]["width"], 800);
+        assert_eq!(v["data"]["config"]["fixedResolution"], true);
+        assert_eq!(v["data"]["config"]["sizeChangedCount"], 0);
+        assert_eq!(v["data"]["config"]["videoAvailable"], true);
+        let id = v["data"]["id"].as_i64().unwrap();
+
+        let before = tokio::time::Instant::now();
+        let (_, body) = get(&svc, &format!("/api/state?id={id}"), None).await;
+        assert!(
+            before.elapsed() >= STATE_WAIT,
+            "request with current id must wait"
+        );
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["data"]["id"].as_i64().unwrap(), id);
+
+        let waiting = tokio::spawn({
+            let svc = svc.clone();
+            async move { get(&svc, &format!("/api/state?id={id}&video=true"), None).await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        state.notify();
+        let (_, body) = waiting.await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(v["data"]["id"].as_i64().unwrap() > id);
+        assert_eq!(
+            *fake.video.lock().unwrap(),
+            vec![false, true],
+            "fb toggled only on change"
+        );
+    }
+
+    #[tokio::test]
+    async fn video_without_ffmpeg() {
+        let (state, fake, _d) = setup(&[("PATH", "/nonexistent")]);
+        let svc = app(state, None);
+        let (_, body) = get(&svc, "/api/state?id=-1&video=true", None).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["data"]["config"]["videoAvailable"], false);
+        assert_eq!(
+            *fake.video.lock().unwrap(),
+            vec![false],
+            "x11vnc keeps the framebuffer when there is no stream"
+        );
+        let (status, body) = get(&svc, "/api/live.flv", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("VIDEO=true"));
+    }
+
+    #[tokio::test]
+    async fn reset_and_resize() {
+        let (state, fake, _d) = setup(&[]);
+        let svc = app(state.clone(), None);
+        let (_, body) = get(&svc, "/api/reset?w=1400&h=900", None).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            200
+        );
+        assert_eq!(
+            *fake.restarts.lock().unwrap(),
+            vec![Resolution {
+                width: 1400,
+                height: 900
+            }]
+        );
+        assert_eq!(state.snapshot().config.size_changed_count, 1);
+        assert_eq!(state.snapshot().width, 1400);
+
+        let (_, body) = get(&svc, "/api/reset?w=0&h=900", None).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            400
+        );
+        let (_, body) = get(&svc, "/api/reset?w=abc&h=900", None).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            400
+        );
+
+        let (status, body) = get(&svc, "/resize", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("h.length-6"));
+        assert_eq!(state.snapshot().config.size_changed_count, 0);
+    }
+}

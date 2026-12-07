@@ -1,43 +1,51 @@
-# Get code
+# Development
+
+## Layout
+
+| Path | Content |
+|------|---------|
+| `vncd/` | Rust crate: entrypoint, supervisor, web gateway |
+| `frontend/` | Static web client served by `vncd` |
+| `docker/install-packages.sh` | Package installation per distribution and flavor |
+| `rootfs/` | Files copied into the image |
+| `openspec/` | Specifications and change proposals |
+
+## Test vncd
+
+No local Rust toolchain is needed; the Makefile runs cargo in `rust:1-alpine`:
 
 ```
-git clone --recursive https://github.com/fcwu/docker-ubuntu-vnc-desktop
+make test
+make lint
 ```
 
-or, if you have already cloned it, get submodules contents :
-```
-git submodule init; git submodule update
-```
+With a local toolchain: `cd vncd && cargo test`.
 
-# Test local code
-
-## Test-run in container rebuilt from local repo
-
-You may edit the code in your local copy of the repo, rebuild the
-container, and test the changes:
+## Build and run
 
 ```
-make clean
-FLAVOR=lxqt ARCH=amd64 IMAGE=ubuntu:18.04 make build
+make build BASE_IMAGE=ubuntu:24.04 FLAVOR=lxde
+make gen-ssl   # optional, for SSL_PORT in `make run`
 make run
-```
-
-## develop backend
-
-You may wish to work on the backend app. As the "make run" makes sure
-to mount the current dir contents under /src in the container, you can
-proceed as such (no compilation of the Python code):
-```
 make shell
-supervisorctl -c /etc/supervisor/supervisord.conf stop web
-cd /src/image/usr/local/lib/web/backend
-./run.py --debug
 ```
 
-## develop frontend
+## Change the frontend in a running container
+
+The frontend has no build step. Copy changed files into a running container and reload the browser:
 
 ```
-cd web
-yarn add
-BACKEND=http://127.0.0.1:6080 npm run dev
+docker cp frontend/static/app.js ubuntu-desktop-lxde-test:/usr/local/lib/web/frontend/static/
 ```
+
+## Change vncd in a running container
+
+Build a static binary and replace it; the container restarts with the new one:
+
+```
+docker run --rm -v $PWD/vncd:/src -w /src rust:1-alpine sh -c 'apk add -q musl-dev && cargo build --release'
+docker cp vncd/target/release/vncd ubuntu-desktop-lxde-test:/usr/local/bin/vncd
+docker restart ubuntu-desktop-lxde-test
+```
+
+Set `VNCD_LOG=debug` for more log output.

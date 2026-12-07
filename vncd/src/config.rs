@@ -1,0 +1,312 @@
+//! Runtime configuration read from environment variables.
+//!
+//! The variable names are the ones the original shell/nginx/supervisord
+//! image documented, so existing `docker run -e ...` lines keep working.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+
+pub const DISPLAY: &str = ":1";
+pub const DISPLAY_NUM: u32 = 1;
+pub const VNC_PORT: u16 = 5900;
+pub const INTERNAL_API_PORT: u16 = 6079;
+pub const NOVNC_PORT: u16 = 6081;
+pub const DEFAULT_RESOLUTION: Resolution = Resolution {
+    width: 1024,
+    height: 768,
+};
+pub const MAX_DIMENSION: u32 = 8192;
+
+/// Variables that carry secrets. They are removed from the environment of
+/// every child process.
+pub const SECRET_VARS: &[&str] = &["PASSWORD", "VNC_PASSWORD", "HTTP_PASSWORD"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Resolution {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            bail!("resolution {width}x{height} is out of range 1..={MAX_DIMENSION}");
+        }
+        Ok(Self { width, height })
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        let (w, h) = s
+            .trim()
+            .split_once(['x', 'X'])
+            .with_context(|| format!("RESOLUTION must look like 1280x720, got {s:?}"))?;
+        let w = w
+            .trim()
+            .parse()
+            .with_context(|| format!("bad width in {s:?}"))?;
+        let h = h
+            .trim()
+            .parse()
+            .with_context(|| format!("bad height in {s:?}"))?;
+        Self::new(w, h)
+    }
+}
+
+impl std::fmt::Display for Resolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Lxde,
+    Lxqt,
+    Xfce4,
+}
+
+impl Desktop {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "lxde" => Ok(Self::Lxde),
+            "lxqt" => Ok(Self::Lxqt),
+            "xfce" | "xfce4" => Ok(Self::Xfce4),
+            other => bail!("unknown desktop {other:?}, expected lxde, lxqt or xfce4"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Desktop user. `root` unless `USER` names another account.
+    pub user: String,
+    pub home: PathBuf,
+    /// Login password for a non-root user (`PASSWORD`, default `ubuntu`).
+    pub password: String,
+    pub vnc_password: Option<String>,
+    pub x11vnc_args: Vec<String>,
+    pub openbox_args: Vec<String>,
+    /// Fixed resolution from `RESOLUTION`. When set the web client does not
+    /// resize the screen to the browser window.
+    pub resolution: Option<Resolution>,
+    pub http_port: u16,
+    pub ssl_port: Option<u16>,
+    pub ssl_cert: PathBuf,
+    pub ssl_key: PathBuf,
+    pub http_password: Option<String>,
+    /// URL prefix without leading or trailing slash.
+    pub relative_url_root: Option<String>,
+    pub alsadev: Option<String>,
+    pub desktop: Desktop,
+    pub frontend_dir: PathBuf,
+    pub extra_program_dir: PathBuf,
+    /// ffmpeg found on `PATH`. Video mode is available only when set; the
+    /// default image does not install ffmpeg (build arg `VIDEO=true` does).
+    pub ffmpeg: Option<PathBuf>,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let get = |k: &str| get(k).filter(|v| !v.is_empty());
+
+        let user = get("USER").unwrap_or_else(|| "root".into());
+        if !is_valid_username(&user) {
+            bail!("USER {user:?} is not a valid user name");
+        }
+        let home = if user == "root" {
+            PathBuf::from("/root")
+        } else {
+            PathBuf::from(format!("/home/{user}"))
+        };
+
+        let split = |k: &str| -> Result<Vec<String>> {
+            match get(k) {
+                Some(v) => shell_words::split(&v).with_context(|| format!("cannot parse {k}")),
+                None => Ok(Vec::new()),
+            }
+        };
+
+        let port = |k: &str| -> Result<Option<u16>> {
+            get(k)
+                .map(|v| {
+                    v.trim()
+                        .parse::<u16>()
+                        .with_context(|| format!("{k} must be a port number"))
+                })
+                .transpose()
+        };
+
+        let relative_url_root = get("RELATIVE_URL_ROOT")
+            .map(|v| v.trim_matches('/').to_string())
+            .filter(|v| !v.is_empty());
+
+        Ok(Self {
+            password: get("PASSWORD").unwrap_or_else(|| "ubuntu".into()),
+            vnc_password: get("VNC_PASSWORD"),
+            x11vnc_args: split("X11VNC_ARGS")?,
+            openbox_args: split("OPENBOX_ARGS")?,
+            resolution: get("RESOLUTION")
+                .map(|v| Resolution::parse(&v))
+                .transpose()?,
+            http_port: port("HTTP_PORT")?.unwrap_or(80),
+            ssl_port: port("SSL_PORT")?,
+            ssl_cert: get("SSL_CERT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/etc/nginx/ssl/nginx.crt".into()),
+            ssl_key: get("SSL_KEY")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/etc/nginx/ssl/nginx.key".into()),
+            http_password: get("HTTP_PASSWORD"),
+            relative_url_root,
+            alsadev: get("ALSADEV"),
+            desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "lxde".into()))?,
+            frontend_dir: get("VNCD_FRONTEND_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/usr/local/lib/web/frontend".into()),
+            extra_program_dir: get("VNCD_PROGRAM_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/etc/supervisor/conf.d".into()),
+            ffmpeg: get("PATH").and_then(|p| find_in_path(&p, "ffmpeg")),
+            user,
+            home,
+        })
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.user == "root"
+    }
+
+    pub fn initial_resolution(&self) -> Resolution {
+        self.resolution.unwrap_or(DEFAULT_RESOLUTION)
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        PathBuf::from(format!("/tmp/runtime-{}", self.user))
+    }
+
+    /// ALSA capture device of the snd-aloop loopback paired with `ALSADEV`.
+    /// Playback on `hw:N,0` is captured on `hw:N,1`.
+    pub fn alsa_capture_device(&self) -> String {
+        if let Some(dev) = &self.alsadev
+            && let Some(card) = dev.strip_prefix("hw:").and_then(|r| r.split(',').next())
+        {
+            return format!("hw:{card},1");
+        }
+        "hw:2,1".into()
+    }
+}
+
+fn is_valid_username(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+        && s.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// First executable file named `name` in a `PATH`-style list.
+fn find_in_path(path: &str, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    path.split(':').filter(|d| !d.is_empty()).find_map(|d| {
+        let p = PathBuf::from(d).join(name);
+        let m = std::fs::metadata(&p).ok()?;
+        (m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(p)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn cfg(vars: &[(&str, &str)]) -> Result<Config> {
+        let m: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_lookup(|k| m.get(k).cloned())
+    }
+
+    #[test]
+    fn defaults() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.user, "root");
+        assert_eq!(c.home, PathBuf::from("/root"));
+        assert_eq!(c.http_port, 80);
+        assert_eq!(c.ssl_port, None);
+        assert_eq!(c.resolution, None);
+        assert_eq!(c.initial_resolution(), DEFAULT_RESOLUTION);
+        assert_eq!(c.desktop, Desktop::Lxde);
+        assert!(c.x11vnc_args.is_empty());
+        assert_eq!(c.alsa_capture_device(), "hw:2,1");
+    }
+
+    #[test]
+    fn custom_user_and_args() {
+        let c = cfg(&[
+            ("USER", "doro"),
+            ("PASSWORD", "secret"),
+            ("X11VNC_ARGS", "-multiptr -noxdamage"),
+            ("OPENBOX_ARGS", "--startup \"/usr/bin/galculator --x\""),
+            ("RESOLUTION", "1920x1080"),
+            ("SSL_PORT", "443"),
+            ("RELATIVE_URL_ROOT", "/approot/"),
+            ("ALSADEV", "hw:3,0"),
+            ("VNCD_DESKTOP", "xfce4"),
+        ])
+        .unwrap();
+        assert_eq!(c.home, PathBuf::from("/home/doro"));
+        assert_eq!(c.password, "secret");
+        assert_eq!(c.x11vnc_args, vec!["-multiptr", "-noxdamage"]);
+        assert_eq!(c.openbox_args, vec!["--startup", "/usr/bin/galculator --x"]);
+        assert_eq!(
+            c.resolution,
+            Some(Resolution {
+                width: 1920,
+                height: 1080
+            })
+        );
+        assert_eq!(c.ssl_port, Some(443));
+        assert_eq!(c.relative_url_root.as_deref(), Some("approot"));
+        assert_eq!(c.alsa_capture_device(), "hw:3,1");
+        assert_eq!(c.desktop, Desktop::Xfce4);
+    }
+
+    #[test]
+    fn empty_values_mean_unset() {
+        let c = cfg(&[("USER", ""), ("RELATIVE_URL_ROOT", "/"), ("RESOLUTION", "")]).unwrap();
+        assert_eq!(c.user, "root");
+        assert_eq!(c.relative_url_root, None);
+        assert_eq!(c.resolution, None);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(cfg(&[("RESOLUTION", "big")]).is_err());
+        assert!(cfg(&[("RESOLUTION", "0x10")]).is_err());
+        assert!(cfg(&[("RESOLUTION", "99999x10")]).is_err());
+        assert!(cfg(&[("USER", "bad user")]).is_err());
+        assert!(cfg(&[("USER", "../etc")]).is_err());
+        assert!(cfg(&[("SSL_PORT", "https")]).is_err());
+        assert!(cfg(&[("VNCD_DESKTOP", "gnome")]).is_err());
+    }
+
+    #[test]
+    fn ffmpeg_lookup() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(cfg(&[]).unwrap().ffmpeg, None);
+        let empty = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let ff = bin.path().join("ffmpeg");
+        std::fs::write(&ff, "#!/bin/sh\n").unwrap();
+        let path = format!("{}:{}", empty.path().display(), bin.path().display());
+        // Not executable yet: ignored.
+        assert_eq!(cfg(&[("PATH", &path)]).unwrap().ffmpeg, None);
+        std::fs::set_permissions(&ff, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(cfg(&[("PATH", &path)]).unwrap().ffmpeg, Some(ff));
+    }
+}

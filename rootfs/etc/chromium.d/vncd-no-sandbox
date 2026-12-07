@@ -1,0 +1,3 @@
+# Containers usually lack the user namespaces Chromium's sandbox needs, and
+# the desktop may run as root. Installed by docker-ubuntu-vnc-desktop.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --test-type"

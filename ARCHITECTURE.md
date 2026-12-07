@@ -1,41 +1,48 @@
-# Architecture of the container #
+# Architecture of the container
 
-Components
-============
+## Components
 
-The container contains the following components :
-- An Ubuntu base system
-- The tini + supervisord startup and daemon control system
-- Nginx Web server
-- A backend ("novnc2") Python Web app providing an API (written with
-  Flask) on port 6079
-- A frontend VueJS Web app displayed to the user, which will wrap noVNC
-- noVNC + WebSockify providing the Web VNC client in an HTML5 canvas
-- Xvfb running the X11 server in memory
-- x11vnc exporting the X11 display through VNC
-- and all regular X applications, like the LXDE desktop and apps
+- An Ubuntu or Debian base system with Xvfb, x11vnc, a desktop (LXDE, LXQt or Xfce) and Chromium
+- `vncd`, a static Rust binary at `/usr/local/bin/vncd`, which is the entrypoint
+- noVNC from an upstream release, served as static files
+- A small static web client (`frontend/`) that wraps noVNC
 
-Wiring them all
-------------------
+`vncd` takes over what the previous image spread over tini, supervisord, nginx, Python websockify and a Flask backend.
 
-Internally, Xvfb will be started in DISPLAY :1, then x11vnc will
-provide access to it on the default VNC port (5900).
+```
+browser ──HTTP/WS──▶ vncd :80 / :SSL_PORT / :6081
+                      ├─ static files  /usr/local/lib/web/frontend
+                      ├─ /websockify   ──TCP──▶ x11vnc :5900 ──▶ Xvfb :1
+                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab)
+                      └─ supervisor    Xvfb, desktop session, x11vnc, conf.d programs
+vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
+```
 
-noVNC will be started listening to HTTP requests on port 6081.
-It is possible to connect directly to port 6081 of the container, to
-only use the regular noVNC Web interface (provided it is exported by
-the container).
+## Startup
 
-Above noVNC stands the VueJS frontend Web app provided by nginx, which
-will proxy the noVNC canvas, and will add some useful features over
-noVNC.
+1. Read the environment variables (see README).
+2. Prepare the desktop user: create the account, set its password, copy default settings from `/root`, write the LXDE wallpaper and LXQt session defaults, create the VNC password file.
+3. Start the listeners, then the programs in priority order: Xvfb (waits until `/tmp/.X11-unix/X1` exists), the desktop session, x11vnc, then programs from `/etc/supervisor/conf.d/*.conf`.
 
-User-oriented features
-==========================
+## Process supervision
 
-The Web frontend adds the following features :
-- upon display of the Web page, the app will detect the size of the
-  Web browser's window, and will invoke the backend API so as to make
-  sure the noVNC rendering ajusts to that size
-- provide a flash video rendering transporting the sound (???)
+`vncd` is PID 1 and a child subreaper. It reaps every exited process, including orphans of desktop applications. Each supervised program runs in its own session; a program that exits is restarted with a backoff of 1 to 10 seconds, and its process group is killed so leftovers do not pile up. On SIGTERM the programs are stopped in reverse priority order, SIGTERM first and SIGKILL after 5 seconds.
 
+## Web client
+
+On load the client polls `api/state`. Unless `RESOLUTION` is set, the first poll calls `api/reset` with the window size, which restarts Xvfb, the desktop and x11vnc at that size. noVNC runs in an iframe with automatic reconnect; a module injected into noVNC's `vnc.html` reports the connection state to the client, which reloads noVNC if it stays disconnected.
+
+Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
+
+## HTTP API
+
+| Path | Response |
+|------|----------|
+| `api/state?id=N&video=bool` | `{"code":200,"data":{"id","width","height","config":{"fixedResolution","sizeChangedCount","videoAvailable"}}}`, waits up to 30 s when `id` is current |
+| `api/health` | `success` (200) or `unhealthy` (503) |
+| `api/reset?w=W&h=H` | Restarts the desktop at WxH, `{"code":200}` once healthy |
+| `resize` | Resets `sizeChangedCount` and redirects to the client |
+| `api/live.flv` | FLV stream of the screen |
+| `websockify` | WebSocket bridge to the VNC server |
+
+All paths are also served under `/RELATIVE_URL_ROOT/`, and any path ending in `/websockify` reaches the bridge.

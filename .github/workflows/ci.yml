@@ -1,0 +1,125 @@
+name: ci
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+
+jobs:
+  vncd:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vncd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  # Every base x flavor on both architectures, on native runners. Each job
+  # builds the default image and the VIDEO=true variant (which reuses the
+  # desktop layer), smoke-tests both, and on develop pushes them as
+  # per-architecture tags that the publish job merges.
+  image:
+    needs: vncd
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
+        flavor: [lxde, lxqt, xfce4]
+        platform: [linux/amd64, linux/arm64]
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: tags
+        run: |
+          base='${{ matrix.base }}'
+          platform='${{ matrix.platform }}'
+          echo "TAG=${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
+          echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
+      - name: build
+        run: |
+          for video in false true; do
+            suffix=""; [ "$video" = true ] && suffix="-video"
+            docker build --platform ${{ matrix.platform }} \
+              --build-arg BASE_IMAGE=${{ matrix.base }} --build-arg FLAVOR=${{ matrix.flavor }} \
+              --build-arg VIDEO=$video -t "$IMAGE:$TAG$suffix-$ARCH" .
+          done
+      - name: smoke test
+        run: |
+          smoke() {
+            docker run -d --name desktop -p 6080:80 "$1"
+            for _ in $(seq 1 60); do
+              if curl -fs http://127.0.0.1:6080/api/health; then break; fi
+              sleep 2
+            done
+            curl -fs http://127.0.0.1:6080/api/health
+            curl -fs http://127.0.0.1:6080/ | grep -q novnc2
+            curl -fs http://127.0.0.1:6080/static/novnc/vnc.html | grep -q vncd-hook
+            docker exec desktop /usr/local/bin/vncd healthcheck
+            docker exec desktop chromium --version
+            if [ "$2" = true ]; then
+              curl -s -o /dev/null -D - --max-time 5 http://127.0.0.1:6080/api/live.flv | grep -qi 'content-type: video/x-flv'
+            else
+              test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/api/live.flv)" = 503
+            fi
+            docker stop -t 15 desktop
+            test "$(docker inspect -f '{{.State.ExitCode}}' desktop)" = 0
+            docker rm desktop
+          }
+          smoke "$IMAGE:$TAG-$ARCH" false
+          smoke "$IMAGE:$TAG-video-$ARCH" true
+      - name: login
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: push
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push "$IMAGE:$TAG-$ARCH"
+          docker push "$IMAGE:$TAG-video-$ARCH"
+
+  # Merge the per-architecture tags into multi-arch tags:
+  # <distro>-<version>-<flavor>[-video], and latest = ubuntu-24.04-lxde.
+  publish:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
+        flavor: [lxde, lxqt, xfce4]
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: multi-arch tags
+        run: |
+          base='${{ matrix.base }}'
+          tag="${base/:/-}-${{ matrix.flavor }}"
+          for t in "$tag" "$tag-video"; do
+            extra=()
+            [ "$t" = ubuntu-24.04-lxde ] && extra=(-t "$IMAGE:latest")
+            docker buildx imagetools create -t "$IMAGE:$t" "${extra[@]}" \
+              "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
+          done

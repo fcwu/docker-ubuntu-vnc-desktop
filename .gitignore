@@ -1,3 +1,6 @@
 *.pyc
 tags
 cscope*
+vncd/target/
+.DS_Store
+ssl/

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>video</title>
+  <style>
+    body { margin: 0; background: #000; }
+    #mainContainer { display: block; margin: 0 auto; }
+    video { display: block; width: 100%; height: 100%; object-fit: cover; object-position: left; }
+  </style>
+</head>
+<body>
+  <div id="mainContainer">
+    <video name="videoElement" muted autoplay playsinline></video>
+  </div>
+  <script src="scripts/flv.min.js"></script>
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const container = document.getElementById('mainContainer');
+      container.style.width = params.get('width') ? params.get('width') + 'px' : '100%';
+      container.style.height = params.get('height') ? params.get('height') + 'px' : '100%';
+
+      function post(eventName) {
+        if (window.parent !== window) {
+          window.parent.postMessage(JSON.stringify({ from: 'flvjs', type: 'event', eventName: eventName }), '*');
+        }
+      }
+
+      const video = document.getElementsByName('videoElement')[0];
+      if (!window.flvjs || !flvjs.isSupported()) {
+        document.body.textContent = 'This browser cannot play the FLV stream.';
+        return;
+      }
+      const player = flvjs.createPlayer(
+        { type: 'flv', url: '../api/live.flv', isLive: true, withCredentials: true },
+        { isLive: true, enableStashBuffer: false }
+      );
+      player.attachMediaElement(video);
+      player.load();
+      post('onSourceOpen');
+
+      function play() {
+        const p = video.play();
+        if (p !== undefined) {
+          p.catch(() => setTimeout(play, 100));
+        }
+      }
+      video.addEventListener('canplay', () => setTimeout(play, 0));
+      // Browsers block audio until the user interacts; unmute on first click.
+      document.addEventListener('click', () => { video.muted = false; play(); });
+
+      // Drop accumulated latency: jump to the live edge when 2 s behind.
+      setInterval(() => {
+        if (video.buffered.length > 0) {
+          const end = video.buffered.end(video.buffered.length - 1);
+          if (end - video.currentTime > 2) video.currentTime = end - 0.2;
+        }
+      }, 1000);
+
+      player.on(flvjs.Events.ERROR, () => {
+        post('onSourceClose');
+        setTimeout(() => window.location.reload(), 1000);
+      });
+      window.flvPlayer = player;
+    })();
+  </script>
+</body>
+</html>

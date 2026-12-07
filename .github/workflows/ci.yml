@@ -5,6 +5,11 @@ name: ci
 # <release>-<distro>-<version>-<flavor>[-video], plus <release> and latest for
 # ubuntu-24.04-xfce4. Changes to docs, screenshots, specs and the license do
 # not touch the images, so they skip CI; tag pushes ignore path filters.
+#
+# On the 1st of every month, or when run by hand on main, CI releases the next
+# patch version (4.0.1 -> 4.0.2) from main, so the images pick up the security
+# updates of their base images. It creates the git tag and GitHub release only
+# after the images are published.
 on:
   push:
     branches: [main]
@@ -12,8 +17,38 @@ on:
     paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
   pull_request:
     paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
 
 jobs:
+  # Decide the release name and whether to publish.
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+      publish: ${{ steps.release.outputs.publish }}
+      rebuild: ${{ steps.release.outputs.rebuild }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: release
+        run: |
+          release="test"; publish=false; rebuild=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+            release="${GITHUB_REF_NAME#v}"; publish=true
+          elif [[ "$GITHUB_EVENT_NAME" =~ ^(schedule|workflow_dispatch)$ && "$GITHUB_REF" == refs/heads/main ]]; then
+            last="$(git tag --list | sed -n 's/^v\{0,1\}\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -V | tail -1)"
+            IFS=. read -r major minor patch <<< "$last"
+            release="$major.$minor.$((patch + 1))"; publish=true; rebuild=true
+            if git rev-parse -q --verify "refs/tags/v$release" >/dev/null; then
+              echo "v$release already exists" >&2; exit 1
+            fi
+          fi
+          echo "release=$release publish=$publish rebuild=$rebuild"
+          { echo "release=$release"; echo "publish=$publish"; echo "rebuild=$rebuild"; } >> "$GITHUB_OUTPUT"
+
   vncd:
     runs-on: ubuntu-latest
     defaults:
@@ -33,7 +68,7 @@ jobs:
   # desktop layer), smoke-tests both, and on a release tag pushes them as
   # per-architecture tags that the publish job merges.
   image:
-    needs: vncd
+    needs: [release, vncd]
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
@@ -47,7 +82,8 @@ jobs:
             flavor: gnome
     env:
       IMAGE: ghcr.io/${{ github.repository }}
-      PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+      RELEASE: ${{ needs.release.outputs.release }}
+      PUBLISH: ${{ needs.release.outputs.publish }}
     permissions:
       contents: read
       packages: write
@@ -57,11 +93,9 @@ jobs:
         run: |
           base='${{ matrix.base }}'
           platform='${{ matrix.platform }}'
-          # The release is the git tag without a leading v; untagged builds
-          # use "test" so the per-architecture tags still have a name.
-          release="test"
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then release="${GITHUB_REF_NAME#v}"; fi
-          echo "TAG=$release-${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
+          # Builds that do not publish use the release "test" so the
+          # per-architecture tags still have a name.
+          echo "TAG=$RELEASE-${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
           echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
       - name: build
         run: |
@@ -141,8 +175,8 @@ jobs:
   # Merge the per-architecture tags into the multi-arch tags
   # <release>-<distro>-<version>-<flavor>[-video].
   publish:
-    needs: image
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [release, image]
+    if: needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -165,7 +199,7 @@ jobs:
       - name: multi-arch tags
         run: |
           base='${{ matrix.base }}'
-          tag="${GITHUB_REF_NAME#v}-${base/:/-}-${{ matrix.flavor }}"
+          tag="${{ needs.release.outputs.release }}-${base/:/-}-${{ matrix.flavor }}"
           for t in "$tag" "$tag-video"; do
             docker buildx imagetools create -t "$IMAGE:$t" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
@@ -176,8 +210,8 @@ jobs:
   # docker pull line. The created annotation gives the index its own digest,
   # so the page shows it as a new version.
   publish-head:
-    needs: publish
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [release, publish]
+    if: needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     env:
       IMAGE: ghcr.io/${{ github.repository }}
@@ -192,8 +226,26 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: release and latest tags
         run: |
-          release="${GITHUB_REF_NAME#v}"
+          release="${{ needs.release.outputs.release }}"
           src="$release-ubuntu-24.04-xfce4"
           docker buildx imagetools create -t "$IMAGE:$release" -t "$IMAGE:latest" \
             --annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             "$IMAGE:$src-amd64" "$IMAGE:$src-arm64"
+
+  # A scheduled rebuild tags the commit it built and publishes a GitHub
+  # release. Tags created with GITHUB_TOKEN do not start another CI run.
+  tag:
+    needs: [release, publish-head]
+    if: needs.release.outputs.rebuild == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: git tag and GitHub release
+        run: |
+          release="${{ needs.release.outputs.release }}"
+          gh release create "v$release" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$release" --generate-notes \
+            --notes "Monthly rebuild of main with the current packages of the base images. Images: \`ghcr.io/$GITHUB_REPOSITORY:$release\` and \`$release-<base>-<flavor>\`."

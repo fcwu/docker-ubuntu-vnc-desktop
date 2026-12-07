@@ -87,7 +87,7 @@ docker run -p 6080:80 -p 5900:5900 \
 
 ## Running behind a reverse proxy
 
-The container serves plain HTTP only. For HTTPS, put a reverse proxy in front of it that terminates TLS and forwards everything, including WebSocket upgrades (`/websockify` and `/api/clipboard`), to the HTTP port. Built-in HTTPS (`SSL_PORT`, `SSL_CERT`, `SSL_KEY`) was removed in v3.0.0; if `SSL_PORT` is still set, the container logs a warning and serves plain HTTP.
+The container serves plain HTTP only. For HTTPS, put a reverse proxy in front of it that terminates TLS and forwards everything, including WebSocket upgrades (`/websockify` and `/api/clipboard`), to the HTTP port.
 
 The browser's automatic clipboard sync needs HTTPS or `http://localhost`, so remote users should put the desktop behind the TLS proxy.
 

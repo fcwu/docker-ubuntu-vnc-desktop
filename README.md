@@ -11,11 +11,11 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 <!-- code_chunk_output -->
 
 - [Quick Start](#quick-start)
+- [Environment variables](#environment-variables)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
 - [Extra programs](#extra-programs)
-- [Environment variables](#environment-variables)
 - [Build the image](#build-the-image)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [License](#license)
@@ -57,6 +57,33 @@ Browser: Chromium on every image. Ubuntu's own `chromium` package installs a sna
 Images for Ubuntu 14.04 to 20.04 and armhf are no longer built. The old tags on Docker Hub `dorowu/ubuntu-desktop-lxde-vnc` (`focal`, `bionic`, `xenial`, `trusty`) stay available; their sources are on the `master` branch.
 
 LXDE, LXQt and Debian 12 images are no longer built. Their last `lxde`, `lxqt` and `debian-12-*` tags on GHCR stay available but get no updates; switch to `xfce4` or `gnome`. `OPENBOX_ARGS` was removed with LXDE: use `~/.config/autostart` or an [extra program](#extra-programs) instead.
+
+## Environment variables
+
+The container works without any settings. Passwords, a non-root user, a fixed screen size, sound and the other features are turned on with environment variables: pass them with `-e` and combine as many as you need.
+
+```shell
+docker run -p 6080:80 -p 5900:5900 \
+  -e USER=doro -e PASSWORD=secret \
+  -e VNC_PASSWORD=vncpass -e RESOLUTION=1920x1080 \
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+```
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
+| `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
+| `VNC_PASSWORD` | | Password for the web client and for VNC viewers, which connect to port 5900 (publish it with `-p 5900:5900`) |
+| `HTTP_PASSWORD` | | Enables HTTP basic authentication on the web client, with user name `USER` |
+| `RESOLUTION` | adapts to the browser | Fixed screen size such as `1920x1080`; see [Screen Resolution](#screen-resolution) |
+| `HTTP_PORT` | `80` | Port of the web client inside the container |
+| `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
+| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
+| `X11VNC_ARGS` | | Extra x11vnc arguments |
+| `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
+| `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
+
+`PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
 
 ## Running behind a reverse proxy
 
@@ -170,24 +197,6 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 ```
 
 To run a command once when the desktop starts, put a `.desktop` file in `~/.config/autostart` of the desktop user.
-
-## Environment variables
-
-| Variable | Default | Meaning |
-|----------|---------|---------|
-| `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
-| `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
-| `VNC_PASSWORD` | | Password for the web client and for VNC viewers, which connect to port 5900 (publish it with `-p 5900:5900`) |
-| `HTTP_PASSWORD` | | Enables HTTP basic authentication on the web client, with user name `USER` |
-| `RESOLUTION` | adapts to the browser | Fixed screen size such as `1920x1080` |
-| `HTTP_PORT` | `80` | Port of the web client inside the container |
-| `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |
-| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
-| `X11VNC_ARGS` | | Extra x11vnc arguments |
-| `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0` |
-| `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
-
-`PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
 
 ## Build the image
 

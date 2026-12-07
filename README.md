@@ -11,8 +11,6 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 <!-- code_chunk_output -->
 
 - [Quick Start](#quick-start)
-- [VNC Viewer](#vnc-viewer)
-- [HTTP Base Authentication](#http-base-authentication)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
@@ -59,30 +57,6 @@ Browser: Chromium on every image. Ubuntu's own `chromium` package installs a sna
 Images for Ubuntu 14.04 to 20.04 and armhf are no longer built. The old tags on Docker Hub `dorowu/ubuntu-desktop-lxde-vnc` (`focal`, `bionic`, `xenial`, `trusty`) stay available; their sources are on the `master` branch.
 
 LXDE, LXQt and Debian 12 images are no longer built. Their last `lxde`, `lxqt` and `debian-12-*` tags on GHCR stay available but get no updates; switch to `xfce4` or `gnome`. `OPENBOX_ARGS` was removed with LXDE: use `~/.config/autostart` or an [extra program](#extra-programs) instead.
-
-## VNC Viewer
-
-Forward VNC service port 5900 to host by
-
-```shell
-docker run -p 6080:80 -p 5900:5900 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
-```
-
-Now, open the vnc viewer and connect to port 5900. If you would like to protect vnc service by password, set environment variable `VNC_PASSWORD`, for example
-
-```shell
-docker run -p 6080:80 -p 5900:5900 -e VNC_PASSWORD=mypassword -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
-```
-
-A prompt will ask password either in the browser or vnc viewer.
-
-## HTTP Base Authentication
-
-This image provides base access authentication of HTTP via `HTTP_PASSWORD`
-
-```shell
-docker run -p 6080:80 -e HTTP_PASSWORD=mypassword -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
-```
 
 ## Running behind a reverse proxy
 
@@ -203,8 +177,8 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 |----------|---------|---------|
 | `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
 | `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
-| `VNC_PASSWORD` | | Password for VNC clients and the web client |
-| `HTTP_PASSWORD` | | Enables HTTP basic authentication with user `USER` |
+| `VNC_PASSWORD` | | Password for the web client and for VNC viewers, which connect to port 5900 (publish it with `-p 5900:5900`) |
+| `HTTP_PASSWORD` | | Enables HTTP basic authentication on the web client, with user name `USER` |
 | `RESOLUTION` | adapts to the browser | Fixed screen size such as `1920x1080` |
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |

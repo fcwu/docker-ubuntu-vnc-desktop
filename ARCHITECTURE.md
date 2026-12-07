@@ -13,7 +13,7 @@
 browser ──HTTP/WS──▶ vncd :80 / :SSL_PORT / :6081
                       ├─ static files  /usr/local/lib/web/frontend
                       ├─ /websockify   ──TCP──▶ x11vnc :5900 ──▶ Xvfb :1
-                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab)
+                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard
                       └─ supervisor    Xvfb, desktop session, x11vnc, conf.d programs
 vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ```
@@ -32,6 +32,8 @@ vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 
 On load the client polls `api/state`. Unless `RESOLUTION` is set, the first poll calls `api/reset` with the window size, which restarts Xvfb, the desktop and x11vnc at that size. noVNC runs in an iframe with automatic reconnect; a module injected into noVNC's `vnc.html` reports the connection state to the client, which reloads noVNC if it stays disconnected.
 
+The clipboard bypasses RFB: libvncserver drops the text noVNC sends with the Extended Clipboard extension, and x11vnc sends desktop text as Latin-1. The same injected module talks to `api/clipboard` instead. In `vncd` a thread connected to `:1` with x11rb watches `CLIPBOARD` through XFIXES, reads it as `UTF8_STRING` and publishes it; text from a browser makes `vncd` the owner of `CLIPBOARD` and `PRIMARY`. The client writes desktop text to the browser clipboard and reads the browser clipboard when the VNC view gains focus (async Clipboard API, secure contexts only), and the noVNC clipboard panel uses the same channel.
+
 Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
 
 ## HTTP API
@@ -43,6 +45,7 @@ Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=
 | `api/reset?w=W&h=H` | Restarts the desktop at WxH, `{"code":200}` once healthy |
 | `resize` | Resets `sizeChangedCount` and redirects to the client |
 | `api/live.flv` | FLV stream of the screen |
+| `api/clipboard` | WebSocket: `{"text","initial"}` from the desktop, `{"text"}` to it |
 | `websockify` | WebSocket bridge to the VNC server |
 
 All paths are also served under `/RELATIVE_URL_ROOT/`, and any path ending in `/websockify` reaches the bridge.

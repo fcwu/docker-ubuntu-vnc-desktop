@@ -1,6 +1,7 @@
 //! vncd: PID 1, process supervisor and web gateway of the
 //! docker-ubuntu-vnc-desktop image.
 
+mod clipboard;
 mod conf_d;
 mod config;
 mod procs;
@@ -9,6 +10,7 @@ mod setup;
 mod state;
 mod supervisor;
 mod web;
+mod xclip;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -114,6 +116,7 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
     });
     let state = AppState::new(cfg.clone(), desktop);
     state::spawn_health_monitor(state.clone());
+    xclip::spawn(state.clipboard.clone());
 
     start_listeners(&cfg, state.clone()).await?;
     sup.start_all().await;

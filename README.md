@@ -90,7 +90,7 @@ docker run -p 6080:80 -e HTTP_PASSWORD=mypassword -v /dev/shm:/dev/shm ghcr.io/f
 
 The container serves plain HTTP only. For HTTPS, put a reverse proxy in front of it that terminates TLS and forwards everything, including WebSocket upgrades (`/websockify` and `/api/clipboard`), to the HTTP port. Built-in HTTPS (`SSL_PORT`, `SSL_CERT`, `SSL_KEY`) was removed in v3.0.0; if `SSL_PORT` is still set, the container logs a warning and serves plain HTTP.
 
-Over HTTPS the browser treats the page as a secure context, so the automatic [clipboard](#clipboard) sync works from any host, not only `localhost`.
+The browser's automatic clipboard sync needs HTTPS or `http://localhost`, so remote users should put the desktop behind the TLS proxy.
 
 **Caddy** obtains and renews certificates by itself and forwards WebSocket upgrades by default. A `Caddyfile` for a desktop container reachable as `desktop:80`:
 
@@ -141,17 +141,6 @@ The Resolution of virtual desktop adapts browser window size when first connecti
 ```shell
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
-
-## Clipboard
-
-The web client syncs the clipboard with the desktop, including Chinese and other non-Latin text:
-
-- Copy in the desktop (Ctrl+C or the context menu) and the text lands in your browser's clipboard.
-- Copy something on your computer, click into the desktop, and paste there with Ctrl+V (Ctrl+Shift+V in terminals). On macOS use Ctrl+V, not Cmd+V, inside the desktop.
-
-Automatic sync needs the browser's async Clipboard API, which is only available on HTTPS (see [Running behind a reverse proxy](#running-behind-a-reverse-proxy)) or `http://localhost`. The first time, Chrome asks whether the page may see the clipboard; allow it. Without it, open the clipboard panel in the noVNC side bar: it shows the desktop clipboard, and text you type or paste there is copied to the desktop.
-
-VNC viewers connected to port 5900 use x11vnc's own clipboard, which the VNC protocol limits to Latin-1 text.
 
 ## Default Desktop User
 

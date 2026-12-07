@@ -66,6 +66,7 @@ COPY --from=novnc /novnc /usr/local/lib/web/frontend/static/novnc
 COPY --from=vncd /vncd /usr/local/bin/vncd
 
 ENV VNCD_DESKTOP=${FLAVOR} \
+    LANG=C.UTF-8 \
     HOME=/root \
     SHELL=/bin/bash
 WORKDIR /root

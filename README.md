@@ -223,6 +223,7 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 | `RESOLUTION` | adapts to the browser | Fixed screen size such as `1920x1080` |
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |
+| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `X11VNC_ARGS` | | Extra x11vnc arguments |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0` |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |

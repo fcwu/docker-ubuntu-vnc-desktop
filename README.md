@@ -194,6 +194,7 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 | `SSL_PORT` | | Enables HTTPS on this port |
 | `SSL_CERT`, `SSL_KEY` | `/etc/nginx/ssl/nginx.crt`, `.key` | Certificate and key for HTTPS |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |
+| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `X11VNC_ARGS` | | Extra x11vnc arguments |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0` |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |

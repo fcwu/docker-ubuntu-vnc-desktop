@@ -77,17 +77,25 @@ jobs:
             curl -fs http://127.0.0.1:6080/static/novnc/vnc.html | grep -q vncd-hook
             docker exec desktop /usr/local/bin/vncd healthcheck
             docker exec desktop chromium --version
+            session=xfce4-session
+            [ "${{ matrix.flavor }}" = gnome ] && session=gnome-shell
+            for _ in $(seq 1 30); do
+              if docker exec desktop pgrep -x "$session"; then break; fi
+              sleep 2
+            done
+            # The desktop session must run in a UTF-8 locale.
+            docker exec desktop sh -c "tr '\\0' '\\n' < /proc/\$(pgrep -x $session)/environ" | grep -qx 'LANG=C.UTF-8'
             if [ "${{ matrix.flavor }}" = gnome ]; then
-              for _ in $(seq 1 30); do
-                if docker exec desktop pgrep -x gnome-shell; then break; fi
-                sleep 2
-              done
               sleep 5
               docker exec desktop pgrep -x gnome-shell
               if docker exec desktop pgrep -f gnome-session-failed; then
                 echo "GNOME session failed" >&2
                 exit 1
               fi
+              # GNOME Terminal's server refuses to start in a non-UTF-8 locale.
+              bus="$(docker exec desktop sh -c "tr '\\0' '\\n' < /proc/\$(pgrep -x gnome-shell)/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=')"
+              docker exec -e DISPLAY=:1 -e "$bus" desktop gnome-terminal -- sleep 30
+              docker exec desktop pgrep -f gnome-terminal-server
             fi
             if [ "$2" = true ]; then
               curl -s -o /dev/null -D - --max-time 5 http://127.0.0.1:6080/api/live.flv | grep -qi 'content-type: video/x-flv'

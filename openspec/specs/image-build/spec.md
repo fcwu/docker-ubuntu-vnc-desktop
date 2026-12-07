@@ -6,22 +6,26 @@ Defines which images the repository builds — base distributions, desktop flavo
 ## Requirements
 
 ### Requirement: Supported base images
-The Dockerfile SHALL build from `BASE_IMAGE` (default `ubuntu:24.04`) and SHALL produce a working image for `ubuntu:24.04`, `ubuntu:26.04`, `debian:12` and `debian:13`. Any other base SHALL fail the build with a message naming the unsupported distribution unless it is Ubuntu or Debian.
+The Dockerfile SHALL build from `BASE_IMAGE` (default `ubuntu:24.04`) and SHALL produce a working image for `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`. Any other base SHALL fail the build with a message naming the unsupported distribution unless it is Ubuntu or Debian.
 
 #### Scenario: Debian build
 - **WHEN** `docker build --build-arg BASE_IMAGE=debian:13 .` runs
-- **THEN** the build succeeds and the container shows an LXDE desktop in the browser
+- **THEN** the build succeeds and the container shows an Xfce desktop in the browser
 
 #### Scenario: Unsupported distribution
 - **WHEN** `BASE_IMAGE=fedora:43` is used
 - **THEN** the build fails with a message that only Ubuntu and Debian are supported
 
 ### Requirement: Desktop flavors
-The build argument `FLAVOR` SHALL select `lxde` (default), `lxqt` or `xfce4`, install that desktop, and record it in the image so the runtime starts the matching session.
+The build argument `FLAVOR` SHALL select `xfce4` (default) or `gnome`, install that desktop, and record it in the image so the runtime starts the matching session. Any other value SHALL fail the build with a message listing the supported flavors.
 
 #### Scenario: Xfce image
-- **WHEN** the image is built with `FLAVOR=xfce4`
+- **WHEN** the image is built with `FLAVOR=xfce4` or without `FLAVOR`
 - **THEN** the container shows an Xfce desktop
+
+#### Scenario: Removed flavor
+- **WHEN** the image is built with `FLAVOR=lxde`
+- **THEN** the build fails with a message naming `xfce4` and `gnome`
 
 ### Requirement: Architectures
 The Dockerfile SHALL build natively for `linux/amd64` and `linux/arm64` with `docker buildx build --platform`, without per-architecture Dockerfiles or QEMU helper stages.
@@ -38,8 +42,8 @@ Every image SHALL contain Xvfb, x11vnc, sudo, a terminal for the flavor, `vim-ti
 - **THEN** none of them is found, unless the base image or a desktop package dependency installed python3
 
 #### Scenario: Browser present
-- **WHEN** the desktop menu is opened on any supported image
-- **THEN** at least one web browser entry starts a working browser
+- **WHEN** the desktop menu or dock is opened on any supported image
+- **THEN** a Chromium entry starts a working browser
 
 #### Scenario: Default image without ffmpeg
 - **WHEN** the image is built without `VIDEO`
@@ -50,12 +54,38 @@ Every image SHALL contain Xvfb, x11vnc, sudo, a terminal for the flavor, `vim-ti
 - **THEN** `which ffmpeg` prints a path in the container
 
 ### Requirement: Published images
-On every push to `develop`, CI SHALL build each base and flavor for `linux/amd64` and `linux/arm64`, run a smoke test of the default and the `VIDEO=true` image, and only then publish multi-arch images to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<distro>-<version>-<flavor>` and `<distro>-<version>-<flavor>-video`, with `latest` pointing at `ubuntu-24.04-lxde`. Pull requests SHALL build and test without publishing.
+On every push to `develop`, CI SHALL build `xfce4` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, and `gnome` on `ubuntu:24.04` and `debian:13`, each for `linux/amd64` and `linux/arm64`, run a smoke test of the default and the `VIDEO=true` image, and only then publish multi-arch images to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<distro>-<version>-<flavor>` and `<distro>-<version>-<flavor>-video`, with `latest` pointing at `ubuntu-24.04-xfce4`. Pull requests SHALL build and test without publishing.
 
 #### Scenario: Pull the default tag
-- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:debian-13-xfce4` runs on an arm64 host after a push to `develop`
-- **THEN** it pulls an arm64 image that starts an Xfce desktop
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:latest` runs on an arm64 host after a push to `develop`
+- **THEN** it pulls an arm64 image that starts an Xfce desktop on Ubuntu 24.04
+
+#### Scenario: Pull a GNOME tag
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:debian-13-gnome` runs after a push to `develop`
+- **THEN** an image for the host architecture is pulled and starts GNOME Shell
 
 #### Scenario: Failed smoke test
 - **WHEN** one image of a push fails its smoke test
 - **THEN** no tag of that base and flavor is updated
+
+### Requirement: GNOME flavor
+The build argument `FLAVOR=gnome` SHALL install GNOME Shell for `ubuntu:24.04` and `debian:13`. On Ubuntu the image SHALL use the Ubuntu session and Ubuntu's default look: Yaru theme and icons, the Ubuntu wallpaper and the Ubuntu dock. On Debian it SHALL use the GNOME session with Debian's defaults. On `ubuntu:26.04` the build SHALL fail with a message that GNOME there has no X11 session.
+
+#### Scenario: Ubuntu GNOME build
+- **WHEN** the image is built with `--build-arg FLAVOR=gnome` on `ubuntu:24.04`
+- **THEN** the build succeeds and the browser client shows GNOME Shell with the Ubuntu wallpaper and dock
+
+#### Scenario: Debian GNOME build
+- **WHEN** the image is built with `--build-arg BASE_IMAGE=debian:13 --build-arg FLAVOR=gnome`
+- **THEN** the build succeeds and the browser client shows GNOME Shell
+
+#### Scenario: Unsupported base
+- **WHEN** the image is built with `--build-arg BASE_IMAGE=ubuntu:26.04 --build-arg FLAVOR=gnome`
+- **THEN** the build fails and the output says GNOME on that base has no X11 session
+
+### Requirement: GNOME dock
+In the `gnome` flavor the dock SHALL show Chromium, Files and Terminal from the first start of the session.
+
+#### Scenario: First start
+- **WHEN** a new container of a `gnome` image is opened in the browser
+- **THEN** the dock shows Chromium, Files and Terminal without user action

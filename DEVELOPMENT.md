@@ -25,7 +25,6 @@ With a local toolchain: `cd vncd && cargo test`.
 
 ```
 make build BASE_IMAGE=ubuntu:24.04 FLAVOR=xfce4
-make gen-ssl   # optional, for SSL_PORT in `make run`
 make run
 make shell
 ```

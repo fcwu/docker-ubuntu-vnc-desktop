@@ -9,12 +9,9 @@ publish = false
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 base64 = "0.22"
-hyper = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nix = { version = "0.30", features = ["process", "signal", "user", "fs", "poll"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shell-words = "1"

@@ -82,6 +82,9 @@ fn run() -> Result<()> {
         cfg.user,
         cfg.initial_resolution()
     );
+    if let Some(w) = cfg.removed_https_warning() {
+        warn!("{w}");
+    }
     let password_file = setup::run(&cfg)?;
     // Still single-threaded here, so editing the environment is sound.
     for k in SECRET_VARS {
@@ -157,40 +160,6 @@ async fn start_listeners(cfg: &Config, state: Arc<AppState>) -> Result<()> {
         .with_context(|| format!("cannot listen on 127.0.0.1:{INTERNAL_API_PORT}"))?;
     tokio::spawn(serve_plain(internal, web::app(state.clone(), None)));
 
-    if let Some(port) = cfg.ssl_port {
-        if cfg.ssl_cert.exists() && cfg.ssl_key.exists() {
-            #[allow(deprecated)]
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let tls =
-                axum_server::tls_rustls::RustlsConfig::from_pem_file(&cfg.ssl_cert, &cfg.ssl_key)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "cannot load {} / {}",
-                            cfg.ssl_cert.display(),
-                            cfg.ssl_key.display()
-                        )
-                    })?;
-            let addr = SocketAddr::from(([0, 0, 0, 0], port));
-            info!("listening on https://{addr}");
-            let svc = tower::ServiceExt::map_request(
-                public,
-                |r: axum::http::Request<hyper::body::Incoming>| r.map(axum::body::Body::new),
-            );
-            tokio::spawn(async move {
-                let make = tower::make::Shared::new(svc);
-                if let Err(e) = axum_server::bind_rustls(addr, tls).serve(make).await {
-                    error!("https listener failed: {e}");
-                }
-            });
-        } else {
-            warn!(
-                "SSL_PORT is set but {} or {} is missing; serving plain HTTP only",
-                cfg.ssl_cert.display(),
-                cfg.ssl_key.display()
-            );
-        }
-    }
     Ok(())
 }
 

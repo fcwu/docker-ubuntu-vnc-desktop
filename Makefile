@@ -1,4 +1,4 @@
-.PHONY: build buildx run shell test lint gen-ssl clean
+.PHONY: build buildx run shell test lint clean
 
 REPO       ?= ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 TAG        ?= latest
@@ -28,13 +28,11 @@ buildx:
 # Test run the container; the local dir is mounted under /src read-only
 run:
 	docker run --rm \
-		-p 6080:80 -p 6081:443 \
+		-p 6080:80 \
 		-v $(CURDIR):/src:ro \
 		-e USER=doro -e PASSWORD=mypassword \
 		-e ALSADEV=hw:2,0 \
-		-e SSL_PORT=443 \
 		-e RELATIVE_URL_ROOT=approot \
-		-v $(CURDIR)/ssl:/etc/nginx/ssl \
 		--shm-size 1g \
 		--name $(NAME) \
 		$(REPO):$(TAG)
@@ -49,12 +47,6 @@ test:
 
 lint:
 	$(CARGO) 'apk add -q musl-dev && rustup component add clippy rustfmt >/dev/null && cargo fmt --check && cargo clippy --all-targets -- -D warnings'
-
-# Generate a self-signed certificate for HTTPS
-gen-ssl:
-	mkdir -p ssl
-	openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-		-subj "/CN=localhost" -keyout ssl/nginx.key -out ssl/nginx.crt
 
 clean:
 	docker rmi $(REPO):$(TAG)

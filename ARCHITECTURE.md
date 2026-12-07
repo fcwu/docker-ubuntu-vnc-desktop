@@ -10,13 +10,15 @@
 `vncd` takes over what the previous image spread over tini, supervisord, nginx, Python websockify and a Flask backend.
 
 ```
-browser ──HTTP/WS──▶ vncd :80 / :SSL_PORT / :6081
+browser ──HTTP/WS──▶ vncd :80 / :6081   (plain HTTP; TLS ends at a reverse proxy in front)
                       ├─ static files  /usr/local/lib/web/frontend
                       ├─ /websockify   ──TCP──▶ x11vnc :5900 ──▶ Xvfb :1
                       ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard
                       └─ supervisor    Xvfb, desktop session, x11vnc, conf.d programs
 vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ```
+
+`vncd` serves plain HTTP only. HTTPS is the job of a reverse proxy in front of the container (Caddy, nginx, Traefik, Cloudflare Tunnel); the built-in TLS listener (`SSL_PORT`) was removed in v3, and a set `SSL_PORT` only logs a warning at startup. The web client builds its WebSocket URL from the page URL, so a page served over `https://` connects with `wss://` through the same proxy.
 
 ## Startup
 

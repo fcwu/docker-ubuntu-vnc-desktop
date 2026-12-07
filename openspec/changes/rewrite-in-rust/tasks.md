@@ -36,11 +36,11 @@
 - [x] 5.3 Rewrite the Makefile (`build`, `run`, `shell`, `gen-ssl`, `test`, `buildx` matrix); verify `make build` and `make test`
 - [x] 5.4 GitHub Actions workflow running `cargo test` and a build matrix of bases and flavors; verify the YAML parses with `docker run --rm -v $PWD:/w rhysd/actionlint`
 - [x] 5.5 Chromium as the only browser (xtradeb PPA with fingerprint check and APT pin on Ubuntu) and the `VIDEO` build argument for ffmpeg; verify Chromium starts from the menu on Ubuntu and Debian, and `which ffmpeg` with and without `VIDEO=true`
-- [ ] 5.6 Build matrix on native amd64/arm64 runners with smoke tests of default and `-video` images, and a publish job that merges per-arch tags on GHCR; verify the first `develop` run is green and `docker buildx imagetools inspect` shows both architectures for `latest`
+- [x] 5.6 Build matrix on native amd64/arm64 runners with smoke tests of default and `-video` images, and a publish job that merges per-arch tags on GHCR; verify the first `develop` run is green and `docker buildx imagetools inspect` shows both architectures for `latest`
 
 ## 6. Verification
 
-- [ ] 6.1 Build `ubuntu:24.04`, `ubuntu:26.04`, `debian:12`, `debian:13` with lxde on arm64, plus `ubuntu:24.04` amd64 and the lxqt and xfce4 flavors; verify every build succeeds and the container turns `healthy` (all 24 combinations in the CI run of task 5.6)
+- [x] 6.1 Build `ubuntu:24.04`, `ubuntu:26.04`, `debian:12`, `debian:13` with lxde on arm64, plus `ubuntu:24.04` amd64 and the lxqt and xfce4 flavors; verify every build succeeds and the container turns `healthy` (all 24 combinations in the CI run of task 5.6)
 - [x] 6.2 Check `VNC_PASSWORD`, `HTTP_PASSWORD`, `RESOLUTION`, `RELATIVE_URL_ROOT`, `SSL_PORT`, `OPENBOX_ARGS`, `X11VNC_ARGS` with curl and `ps` inside the container; verify each matches its spec scenario
 - [x] 6.3 Check `USER=doro PASSWORD=pw`, container restart, secret variables absent from desktop process environments, and `docker stop` exit code 0
 - [x] 6.4 Open the web client in Chrome (Claude in Chrome) for each base and flavor, plus `?video`, `/resize`, the URL prefix and HTTPS; save screenshots under `screenshots/`

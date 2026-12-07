@@ -54,6 +54,8 @@ The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu D
 
 Every tag has a `-video` variant, e.g. `ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs.
 
+These tags follow `develop`. Each release also publishes fixed tags with the version in front, e.g. `3.0.0-ubuntu-24.04-gnome` and `3.0.0-debian-13-xfce4-video`; `3.0.0` is `3.0.0-ubuntu-24.04-xfce4`. Pin one of them to stay on a release.
+
 Browser: Chromium on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
 
 Images for Ubuntu 14.04 to 20.04 and armhf are no longer built. The old tags on Docker Hub `dorowu/ubuntu-desktop-lxde-vnc` (`focal`, `bionic`, `xenial`, `trusty`) stay available; their sources are on the `master` branch.

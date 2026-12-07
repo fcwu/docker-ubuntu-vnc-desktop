@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [develop]
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -39,7 +40,7 @@ jobs:
             flavor: gnome
     env:
       IMAGE: ghcr.io/${{ github.repository }}
-      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')) }}
     permissions:
       contents: read
       packages: write
@@ -49,7 +50,11 @@ jobs:
         run: |
           base='${{ matrix.base }}'
           platform='${{ matrix.platform }}'
-          echo "TAG=${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
+          # A v* git tag publishes <release>-<base>-<flavor>; develop publishes
+          # the floating <base>-<flavor>.
+          prefix=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then prefix="${GITHUB_REF_NAME#v}-"; fi
+          echo "TAG=$prefix${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
           echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
       - name: build
         run: |
@@ -110,9 +115,11 @@ jobs:
 
   # Merge the per-architecture tags into multi-arch tags:
   # <distro>-<version>-<flavor>[-video], and latest = ubuntu-24.04-xfce4.
+  # A v* git tag publishes <release>-<distro>-<version>-<flavor>[-video] and
+  # <release> for ubuntu-24.04-xfce4 of that release; it does not move latest.
   publish:
     needs: image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -136,9 +143,14 @@ jobs:
         run: |
           base='${{ matrix.base }}'
           tag="${base/:/-}-${{ matrix.flavor }}"
+          version=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           for t in "$tag" "$tag-video"; do
             extra=()
-            [ "$t" = ubuntu-24.04-xfce4 ] && extra=(-t "$IMAGE:latest")
+            if [ "$t" = ubuntu-24.04-xfce4 ]; then
+              if [ -n "$version" ]; then extra=(-t "$IMAGE:$version"); else extra=(-t "$IMAGE:latest"); fi
+            fi
+            if [ -n "$version" ]; then t="$version-$t"; fi
             docker buildx imagetools create -t "$IMAGE:$t" "${extra[@]}" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
           done

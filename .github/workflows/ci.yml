@@ -21,6 +21,11 @@ on:
     - cron: "0 3 1 * *"
   workflow_dispatch:
 
+# Shown on the GHCR package page, which reads them from the multi-arch index.
+env:
+  DESCRIPTION: Ubuntu and Debian desktop (Xfce or GNOME) in the browser through noVNC
+  SOURCE: https://github.com/${{ github.repository }}
+
 jobs:
   # Decide the release name and whether to publish.
   release:
@@ -202,6 +207,8 @@ jobs:
           tag="${{ needs.release.outputs.release }}-${base/:/-}-${{ matrix.flavor }}"
           for t in "$tag" "$tag-video"; do
             docker buildx imagetools create -t "$IMAGE:$t" \
+              --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
           done
 
@@ -230,6 +237,8 @@ jobs:
           src="$release-ubuntu-24.04-xfce4"
           docker buildx imagetools create -t "$IMAGE:$release" -t "$IMAGE:latest" \
             --annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
+            --annotation "index:org.opencontainers.image.source=$SOURCE" \
             "$IMAGE:$src-amd64" "$IMAGE:$src-arm64"
 
   # A scheduled rebuild tags the commit it built and publishes a GitHub

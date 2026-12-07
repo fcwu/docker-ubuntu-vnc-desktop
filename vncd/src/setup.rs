@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,7 +17,6 @@ use crate::config::{Config, Desktop};
 use crate::programs::VNC_PASSWORD_FILE;
 
 const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", ".asoundrc"];
-const WALLPAPER_CONF: &str = "/usr/local/share/doro-lxde-wallpapers/desktop-items-0.conf";
 
 /// Prepare users and files. Returns the VNC password file when one was
 /// written.
@@ -106,24 +105,18 @@ fn prepare_home(cfg: &Config, uid: Uid, gid: Gid) -> Result<()> {
         }
     }
     match cfg.desktop {
-        Desktop::Lxde => {
-            let dir = home.join(".config/pcmanfm/LXDE");
-            if !dir.exists() && Path::new(WALLPAPER_CONF).exists() {
-                fs::create_dir_all(&dir)?;
-                symlink(WALLPAPER_CONF, dir.join("desktop-items-0.conf"))?;
-                chown_recursive(&home.join(".config/pcmanfm"), uid, gid)?;
-            }
-        }
-        Desktop::Lxqt => {
-            // Without this lxqt-session asks for a window manager on first start.
-            let conf = home.join(".config/lxqt/session.conf");
-            if !conf.exists() {
-                fs::create_dir_all(conf.parent().unwrap())?;
-                fs::write(&conf, "[General]\nwindow_manager=openbox\n")?;
-                chown_recursive(&home.join(".config/lxqt"), uid, gid)?;
-            }
-        }
         Desktop::Xfce4 => {}
+        // gnome-shell uses logind when /run/systemd/seats exists, and
+        // crashes when logind does not answer. The systemd package creates
+        // the directory at build time and /run is part of the image.
+        Desktop::Gnome => {
+            if let Err(e) = fs::remove_dir_all("/run/systemd/seats")
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                warn!("cannot remove /run/systemd/seats: {e}");
+            }
+            fs::create_dir_all("/run/dbus")?;
+        }
     }
     let _ = chown(&home.join(".config"), Some(uid), Some(gid));
     Ok(())

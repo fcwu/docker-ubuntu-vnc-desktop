@@ -30,9 +30,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
-        flavor: [lxde, lxqt, xfce4]
+        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
+        flavor: [xfce4, gnome]
         platform: [linux/amd64, linux/arm64]
+        exclude:
+          # GNOME 50 has no X11 session.
+          - base: "ubuntu:26.04"
+            flavor: gnome
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
@@ -68,6 +72,18 @@ jobs:
             curl -fs http://127.0.0.1:6080/static/novnc/vnc.html | grep -q vncd-hook
             docker exec desktop /usr/local/bin/vncd healthcheck
             docker exec desktop chromium --version
+            if [ "${{ matrix.flavor }}" = gnome ]; then
+              for _ in $(seq 1 30); do
+                if docker exec desktop pgrep -x gnome-shell; then break; fi
+                sleep 2
+              done
+              sleep 5
+              docker exec desktop pgrep -x gnome-shell
+              if docker exec desktop pgrep -f gnome-session-failed; then
+                echo "GNOME session failed" >&2
+                exit 1
+              fi
+            fi
             if [ "$2" = true ]; then
               curl -s -o /dev/null -D - --max-time 5 http://127.0.0.1:6080/api/live.flv | grep -qi 'content-type: video/x-flv'
             else
@@ -93,15 +109,18 @@ jobs:
           docker push "$IMAGE:$TAG-video-$ARCH"
 
   # Merge the per-architecture tags into multi-arch tags:
-  # <distro>-<version>-<flavor>[-video], and latest = ubuntu-24.04-lxde.
+  # <distro>-<version>-<flavor>[-video], and latest = ubuntu-24.04-xfce4.
   publish:
     needs: image
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
-        flavor: [lxde, lxqt, xfce4]
+        base: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
+        flavor: [xfce4, gnome]
+        exclude:
+          - base: "ubuntu:26.04"
+            flavor: gnome
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     permissions:
@@ -119,7 +138,7 @@ jobs:
           tag="${base/:/-}-${{ matrix.flavor }}"
           for t in "$tag" "$tag-video"; do
             extra=()
-            [ "$t" = ubuntu-24.04-lxde ] && extra=(-t "$IMAGE:latest")
+            [ "$t" = ubuntu-24.04-xfce4 ] && extra=(-t "$IMAGE:latest")
             docker buildx imagetools create -t "$IMAGE:$t" "${extra[@]}" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
           done

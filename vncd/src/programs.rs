@@ -113,37 +113,7 @@ pub fn x11vnc(cfg: &Config, password_file: Option<&Path>) -> ProgramSpec {
 
 pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
     match cfg.desktop {
-        Desktop::Lxde => {
-            let mut wm = strings(&["/usr/bin/openbox"]);
-            wm.extend(cfg.openbox_args.iter().cloned());
-            vec![
-                ProgramSpec::new("wm", wm, 15).for_desktop_user(cfg),
-                ProgramSpec::new(
-                    "lxpanel",
-                    strings(&["/usr/bin/lxpanel", "--profile", "LXDE"]),
-                    15,
-                )
-                .for_desktop_user(cfg),
-                ProgramSpec::new(
-                    "pcmanfm",
-                    strings(&["/usr/bin/pcmanfm", "--desktop", "--profile", "LXDE"]),
-                    15,
-                )
-                .for_desktop_user(cfg),
-            ]
-        }
-        Desktop::Lxqt => vec![
-            ProgramSpec::new(
-                "lxqt",
-                strings(&[
-                    "/usr/bin/dbus-launch",
-                    "--exit-with-session",
-                    "/usr/bin/startlxqt",
-                ]),
-                15,
-            )
-            .for_desktop_user(cfg),
-        ],
+        Desktop::Gnome => gnome(cfg, Path::new(UBUNTU_XSESSION).exists()),
         Desktop::Xfce4 => {
             vec![
                 ProgramSpec::new("xfce4", strings(&["/usr/bin/startxfce4"]), 15)
@@ -151,6 +121,54 @@ pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
             ]
         }
     }
+}
+
+/// Present when the Ubuntu GNOME session is installed.
+const UBUNTU_XSESSION: &str = "/usr/share/xsessions/ubuntu-xorg.desktop";
+pub const SYSTEM_BUS_SOCKET: &str = "/run/dbus/system_bus_socket";
+
+/// GNOME on X11 without systemd: a system bus first (gnome-shell and
+/// gnome-settings-daemon call it at startup), then gnome-session, which
+/// falls back to its non-systemd startup when systemd is not on the bus.
+/// `ubuntu_session` selects the Ubuntu session and its look.
+fn gnome(cfg: &Config, ubuntu_session: bool) -> Vec<ProgramSpec> {
+    let mut bus = ProgramSpec::new(
+        "dbus-system",
+        strings(&[
+            "/usr/bin/dbus-daemon",
+            "--system",
+            "--nofork",
+            "--nopidfile",
+        ]),
+        12,
+    );
+    bus.ready_path = Some(PathBuf::from(SYSTEM_BUS_SOCKET));
+    bus.cleanup = vec![PathBuf::from(SYSTEM_BUS_SOCKET)];
+
+    // llvmpipe fails gnome-session's hardware acceleration check.
+    let mut argv = strings(&[
+        "/usr/bin/dbus-launch",
+        "--exit-with-session",
+        "/usr/bin/gnome-session",
+        "--disable-acceleration-check",
+    ]);
+    let (current, mode) = if ubuntu_session {
+        argv.push("--session=ubuntu".into());
+        ("ubuntu:GNOME", "ubuntu")
+    } else {
+        ("GNOME", "user")
+    };
+    let mut session = ProgramSpec::new("gnome", argv, 15).for_desktop_user(cfg);
+    session.env.extend(
+        [
+            ("XDG_CURRENT_DESKTOP", current),
+            ("XDG_SESSION_DESKTOP", mode),
+            ("GNOME_SHELL_SESSION_MODE", mode),
+            ("XDG_SESSION_TYPE", "x11"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    vec![bus, session]
 }
 
 /// The X group in start order: Xvfb, desktop session, x11vnc.
@@ -179,11 +197,8 @@ mod tests {
     }
 
     #[test]
-    fn lxde_group_order_and_args() {
-        let c = cfg(&[
-            ("OPENBOX_ARGS", "--startup /usr/bin/xterm"),
-            ("X11VNC_ARGS", "-multiptr"),
-        ]);
+    fn group_order_and_args() {
+        let c = cfg(&[("X11VNC_ARGS", "-multiptr")]);
         let g = x_group(
             &c,
             Resolution {
@@ -192,14 +207,11 @@ mod tests {
             },
             None,
         );
-        assert_eq!(names(&g), ["xvfb", "wm", "lxpanel", "pcmanfm", "x11vnc"]);
+        assert_eq!(names(&g), ["xvfb", "xfce4", "x11vnc"]);
         assert_eq!(g[0].argv[4], "1280x720x24");
-        assert_eq!(
-            g[1].argv,
-            ["/usr/bin/openbox", "--startup", "/usr/bin/xterm"]
-        );
+        assert_eq!(g[1].argv, ["/usr/bin/startxfce4"]);
         assert_eq!(g[1].user, None, "root desktop runs without privilege drop");
-        let vnc = &g[4].argv;
+        let vnc = &g[2].argv;
         assert!(vnc.contains(&"-nopw".to_string()));
         assert_eq!(vnc.last().unwrap(), "-multiptr");
         assert!(
@@ -222,34 +234,50 @@ mod tests {
         let vnc = &g.last().unwrap().argv;
         assert!(vnc.windows(2).any(|w| w == ["-rfbauth", VNC_PASSWORD_FILE]));
         assert!(!vnc.contains(&"-nopw".to_string()));
-        let wm = &g[1];
-        assert_eq!(wm.user.as_deref(), Some("doro"));
-        assert!(wm.env.contains(&("HOME".into(), "/home/doro".into())));
-        assert_eq!(wm.directory.as_deref(), Some(Path::new("/home/doro")));
+        let session = &g[1];
+        assert_eq!(session.user.as_deref(), Some("doro"));
+        assert!(session.env.contains(&("HOME".into(), "/home/doro".into())));
+        assert_eq!(session.directory.as_deref(), Some(Path::new("/home/doro")));
         assert_eq!(g[0].user, None, "Xvfb stays root");
     }
 
     #[test]
-    fn other_flavors() {
+    fn gnome_group() {
         let g = x_group(
-            &cfg(&[("VNCD_DESKTOP", "lxqt")]),
+            &cfg(&[("VNCD_DESKTOP", "gnome")]),
             Resolution {
                 width: 800,
                 height: 600,
             },
             None,
         );
-        assert_eq!(names(&g), ["xvfb", "lxqt", "x11vnc"]);
-        let g = x_group(
-            &cfg(&[("VNCD_DESKTOP", "xfce4")]),
-            Resolution {
-                width: 800,
-                height: 600,
-            },
-            None,
+        assert_eq!(names(&g), ["xvfb", "dbus-system", "gnome", "x11vnc"]);
+    }
+
+    #[test]
+    fn gnome_sessions() {
+        let c = cfg(&[("VNCD_DESKTOP", "gnome"), ("USER", "doro")]);
+        let g = gnome(&c, true);
+        assert_eq!(names(&g), vec!["dbus-system", "gnome"]);
+        assert!(g[0].priority < g[1].priority, "system bus starts first");
+        assert_eq!(
+            g[0].ready_path.as_deref(),
+            Some(Path::new(SYSTEM_BUS_SOCKET))
         );
-        assert_eq!(names(&g), ["xvfb", "xfce4", "x11vnc"]);
-        assert_eq!(g[1].argv, ["/usr/bin/startxfce4"]);
+        assert_eq!(g[0].user, None, "system bus runs as root");
+        assert_eq!(g[1].user.as_deref(), Some("doro"));
+        assert!(g[1].argv.contains(&"--session=ubuntu".to_string()));
+        assert!(
+            g[1].env
+                .contains(&("XDG_CURRENT_DESKTOP".into(), "ubuntu:GNOME".into()))
+        );
+
+        let g = gnome(&c, false);
+        assert!(!g[1].argv.iter().any(|a| a.starts_with("--session")));
+        assert!(
+            g[1].env
+                .contains(&("XDG_CURRENT_DESKTOP".into(), "GNOME".into()))
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml)
 
-docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian LXDE/LXQt/Xfce desktop environment.
+docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian desktop: Xfce, or GNOME with the Ubuntu look.
 
 The container runs a single Rust program, `vncd`, as its entrypoint. It starts Xvfb, the desktop and x11vnc, keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -36,24 +36,29 @@ docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-deskto
 
 Browse http://127.0.0.1:6080/
 
-<img src="screenshots/ubuntu-24.04-lxde.jpg" width=700/>
+<img src="screenshots/ubuntu-24.04-xfce4.jpg" width=700/>
 
 ### Image tags
 
-Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. The tag is `<base>-<flavor>`, and `latest` is `ubuntu-24.04-lxde`:
+Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. The tag is `<base>-<flavor>`, and `latest` is `ubuntu-24.04-xfce4`:
 
 | Base | Tags |
 |------|------|
-| Ubuntu 24.04 | `ubuntu-24.04-lxde`, `ubuntu-24.04-lxqt`, `ubuntu-24.04-xfce4` |
-| Ubuntu 26.04 | `ubuntu-26.04-lxde`, `ubuntu-26.04-lxqt`, `ubuntu-26.04-xfce4` |
-| Debian 12 | `debian-12-lxde`, `debian-12-lxqt`, `debian-12-xfce4` |
-| Debian 13 | `debian-13-lxde`, `debian-13-lxqt`, `debian-13-xfce4` |
+| Ubuntu 24.04 | `ubuntu-24.04-xfce4`, `ubuntu-24.04-gnome` |
+| Ubuntu 26.04 | `ubuntu-26.04-xfce4` |
+| Debian 13 | `debian-13-xfce4`, `debian-13-gnome` |
 
-Every tag has a `-video` variant, e.g. `ubuntu-24.04-lxde-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs.
+The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). Compressed, it is about 200 MB larger than `xfce4`, and at idle it uses about 460 MiB of memory against 130 MiB for `xfce4` (measured on arm64). Ubuntu 26.04 has no `gnome` tag because GNOME 50 no longer has an X11 session. Power management and screen lock are not available, as the container has no systemd or logind.
+
+<img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
+
+Every tag has a `-video` variant, e.g. `ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs.
 
 Browser: Chromium on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
 
 Images for Ubuntu 14.04 to 20.04 and armhf are no longer built. The old tags on Docker Hub `dorowu/ubuntu-desktop-lxde-vnc` (`focal`, `bionic`, `xenial`, `trusty`) stay available; their sources are on the `master` branch.
+
+LXDE, LXQt and Debian 12 images are no longer built. Their last `lxde`, `lxqt` and `debian-12-*` tags on GHCR stay available but get no updates; switch to `xfce4` or `gnome`. `OPENBOX_ARGS` was removed with LXDE: use `~/.config/autostart` or an [extra program](#extra-programs) instead.
 
 ## VNC Viewer
 
@@ -133,14 +138,14 @@ sudo modprobe snd-aloop index=2
 Start the container
 
 ```shell
-docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/docker-ubuntu-vnc-desktop:ubuntu-24.04-lxde-video
+docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/docker-ubuntu-vnc-desktop:ubuntu-24.04-xfce4-video
 ```
 
 where `--device /dev/snd -e ALSADEV=hw:2,0` means to grant sound device to container and set basic ASLA config to use card 2.
 
 Video mode needs ffmpeg, which the default image leaves out. Use a `-video` tag as above, or build with `--build-arg VIDEO=true` (see [Build the image](#build-the-image)).
 
-Launch a browser with URL http://127.0.0.1:6080/?video, where `video` means to start with video mode (the screen is streamed as H.264 with sound; keyboard and mouse still go through VNC). Click the page once so the browser allows audio. Now you can start Chromium in start menu (Internet -> Web Browser (Sound)) and try to play some video. On an image without ffmpeg, `?video` shows the normal VNC view.
+Launch a browser with URL http://127.0.0.1:6080/?video, where `video` means to start with video mode (the screen is streamed as H.264 with sound; keyboard and mouse still go through VNC). Click the page once so the browser allows audio. Now you can start Chromium from the applications menu (Internet -> Web Browser (Sound)) and try to play some video. On an image without ffmpeg, `?video` shows the normal VNC view.
 
 Following is the screen capture of these operations. Turn on your sound at the end of video!
 
@@ -161,7 +166,7 @@ user=doro
 docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/clock.conf ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
 
-To run a command once when the LXDE desktop starts, use `OPENBOX_ARGS="--startup /path/to/script"`.
+To run a command once when the desktop starts, put a `.desktop` file in `~/.config/autostart` of the desktop user.
 
 ## Environment variables
 
@@ -177,7 +182,6 @@ To run a command once when the LXDE desktop starts, use `OPENBOX_ARGS="--startup
 | `SSL_CERT`, `SSL_KEY` | `/etc/nginx/ssl/nginx.crt`, `.key` | Certificate and key for HTTPS |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |
 | `X11VNC_ARGS` | | Extra x11vnc arguments |
-| `OPENBOX_ARGS` | | Extra openbox arguments (LXDE) |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0` |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
@@ -187,8 +191,8 @@ To run a command once when the LXDE desktop starts, use `OPENBOX_ARGS="--startup
 
 | Build argument | Default | Values |
 |---|---|---|
-| `BASE_IMAGE` | `ubuntu:24.04` | `ubuntu:24.04`, `ubuntu:26.04`, `debian:12`, `debian:13` |
-| `FLAVOR` | `lxde` | `lxde`, `lxqt`, `xfce4` |
+| `BASE_IMAGE` | `ubuntu:24.04` | `ubuntu:24.04`, `ubuntu:26.04`, `debian:13` |
+| `FLAVOR` | `xfce4` | `xfce4`, `gnome` (not on `ubuntu:26.04`) |
 | `VIDEO` | `false` | `true` installs ffmpeg for video mode |
 
 ```shell
@@ -199,7 +203,7 @@ make run
 or with Docker directly:
 
 ```shell
-docker build --build-arg BASE_IMAGE=ubuntu:26.04 --build-arg FLAVOR=lxqt -t desktop .
+docker build --build-arg BASE_IMAGE=debian:13 --build-arg FLAVOR=gnome -t desktop .
 docker buildx build --platform linux/amd64,linux/arm64 -t <repo>:<tag> --push .
 ```
 

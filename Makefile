@@ -2,14 +2,14 @@
 
 REPO       ?= ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 TAG        ?= latest
-# ubuntu:24.04, ubuntu:26.04, debian:12, debian:13
+# ubuntu:24.04, ubuntu:26.04, debian:13
 BASE_IMAGE ?= ubuntu:24.04
-# lxde, lxqt, xfce4
-FLAVOR     ?= lxde
+# xfce4 or gnome (gnome is not available on ubuntu:26.04)
+FLAVOR     ?= xfce4
 # true installs ffmpeg for video mode
 VIDEO      ?= false
 PLATFORMS  ?= linux/amd64,linux/arm64
-NAME       ?= ubuntu-desktop-lxde-test
+NAME       ?= ubuntu-desktop-test
 
 RUST_IMAGE ?= rust:1-alpine
 CARGO = docker run --rm -v $(CURDIR)/vncd:/src -v vncd-cargo:/usr/local/cargo/registry \
@@ -34,7 +34,6 @@ run:
 		-e ALSADEV=hw:2,0 \
 		-e SSL_PORT=443 \
 		-e RELATIVE_URL_ROOT=approot \
-		-e OPENBOX_ARGS="--startup /usr/bin/galculator" \
 		-v $(CURDIR)/ssl:/etc/nginx/ssl \
 		--shm-size 1g \
 		--name $(NAME) \

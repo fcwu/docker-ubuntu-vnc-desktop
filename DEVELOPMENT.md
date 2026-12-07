@@ -24,7 +24,7 @@ With a local toolchain: `cd vncd && cargo test`.
 ## Build and run
 
 ```
-make build BASE_IMAGE=ubuntu:24.04 FLAVOR=lxde
+make build BASE_IMAGE=ubuntu:24.04 FLAVOR=xfce4
 make gen-ssl   # optional, for SSL_PORT in `make run`
 make run
 make shell
@@ -35,7 +35,7 @@ make shell
 The frontend has no build step. Copy changed files into a running container and reload the browser:
 
 ```
-docker cp frontend/static/app.js ubuntu-desktop-lxde-test:/usr/local/lib/web/frontend/static/
+docker cp frontend/static/app.js ubuntu-desktop-test:/usr/local/lib/web/frontend/static/
 ```
 
 ## Change vncd in a running container
@@ -44,8 +44,8 @@ Build a static binary and replace it; the container restarts with the new one:
 
 ```
 docker run --rm -v $PWD/vncd:/src -w /src rust:1-alpine sh -c 'apk add -q musl-dev && cargo build --release'
-docker cp vncd/target/release/vncd ubuntu-desktop-lxde-test:/usr/local/bin/vncd
-docker restart ubuntu-desktop-lxde-test
+docker cp vncd/target/release/vncd ubuntu-desktop-test:/usr/local/bin/vncd
+docker restart ubuntu-desktop-test
 ```
 
 Set `VNCD_LOG=debug` for more log output.

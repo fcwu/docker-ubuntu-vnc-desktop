@@ -2,7 +2,7 @@
 
 ## Components
 
-- An Ubuntu or Debian base system with Xvfb, x11vnc, a desktop (LXDE, LXQt or Xfce) and Chromium
+- An Ubuntu or Debian base system with Xvfb, x11vnc, a desktop (Xfce or GNOME) and Chromium
 - `vncd`, a static Rust binary at `/usr/local/bin/vncd`, which is the entrypoint
 - noVNC from an upstream release, served as static files
 - A small static web client (`frontend/`) that wraps noVNC
@@ -21,8 +21,8 @@ vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ## Startup
 
 1. Read the environment variables (see README).
-2. Prepare the desktop user: create the account, set its password, copy default settings from `/root`, write the LXDE wallpaper and LXQt session defaults, create the VNC password file.
-3. Start the listeners, then the programs in priority order: Xvfb (waits until `/tmp/.X11-unix/X1` exists), the desktop session, x11vnc, then programs from `/etc/supervisor/conf.d/*.conf`.
+2. Prepare the desktop user: create the account, set its password, copy default settings from `/root`, create the VNC password file. For GNOME, remove `/run/systemd/seats` so GNOME Shell does not look for logind.
+3. Start the listeners, then the programs in priority order: Xvfb (waits until `/tmp/.X11-unix/X1` exists), for GNOME a system D-Bus daemon (waits for its socket), the desktop session, x11vnc, then programs from `/etc/supervisor/conf.d/*.conf`.
 
 ## Process supervision
 

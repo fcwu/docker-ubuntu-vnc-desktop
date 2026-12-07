@@ -1,11 +1,10 @@
 #!/bin/sh
 # Install the desktop, VNC stack and browser for one flavor on Ubuntu or
-# Debian. Usage: install-packages.sh <lxde|lxqt|xfce4>
+# Debian. Usage: install-packages.sh <xfce4|gnome>
 # ffmpeg for video mode is installed by the Dockerfile (build arg VIDEO).
 set -eu
 
-FLAVOR="${1:-lxde}"
-ARCH="$(dpkg --print-architecture)"
+FLAVOR="${1:-xfce4}"
 . /etc/os-release
 DISTRO="$ID"
 
@@ -21,11 +20,27 @@ case "$DISTRO" in
 esac
 
 case "$FLAVOR" in
-  lxde)  DESKTOP_PKGS="lxde openbox lxterminal" ;;
-  lxqt)  DESKTOP_PKGS="lxqt-core openbox qterminal pcmanfm-qt lxqt-panel lxqt-session" ;;
   xfce4) DESKTOP_PKGS="xfce4 xfce4-terminal" ;;
+  gnome)
+    # GNOME 49 and later have no X11 session, which Xvfb + x11vnc need.
+    if [ "$DISTRO" = ubuntu ] && [ "${VERSION_ID%%.*}" -ge 25 ]; then
+      echo "FLAVOR=gnome is not supported on Ubuntu $VERSION_ID: its GNOME has no X11 session" >&2
+      exit 1
+    fi
+    DESKTOP_PKGS="gnome-session gnome-shell gnome-terminal nautilus adwaita-icon-theme at-spi2-core"
+    if [ "$DISTRO" = ubuntu ]; then
+      # ubuntu-settings carries the Ubuntu look (Yaru, accent colour, fonts)
+      # as gschema overrides; wallpapers and shell extensions complete it.
+      DESKTOP_PKGS="$DESKTOP_PKGS ubuntu-session ubuntu-settings ubuntu-wallpapers fonts-ubuntu \
+        yaru-theme-gtk yaru-theme-icon yaru-theme-gnome-shell yaru-theme-sound \
+        gnome-shell-extension-ubuntu-dock gnome-shell-extension-desktop-icons-ng \
+        gnome-shell-extension-appindicator gnome-shell-extension-ubuntu-tiling-assistant"
+    else
+      DESKTOP_PKGS="$DESKTOP_PKGS desktop-base"
+    fi
+    ;;
   *)
-    echo "unknown FLAVOR '$FLAVOR': use lxde, lxqt or xfce4" >&2
+    echo "unknown FLAVOR '$FLAVOR': use xfce4 or gnome" >&2
     exit 1
     ;;
 esac
@@ -53,26 +68,18 @@ $APT_INSTALL \
   dbus-x11 x11-utils x11-xserver-utils xauth \
   xvfb x11vnc \
   alsa-utils mesa-utils libgl1-mesa-dri \
-  zenity vim-tiny \
+  zenity vim-tiny sensible-utils librsvg2-common \
   fonts-wqy-zenhei fonts-dejavu-core \
   $DESKTOP_PKGS
 
 install_available gtk2-engines-murrine gtk2-engines-pixbuf arc-theme gnome-themes-extra \
-  lxde-icon-theme dmz-cursor-theme
+  dmz-cursor-theme
 if [ "$DISTRO" = ubuntu ]; then
   install_available fonts-ubuntu
 fi
-
-# lxpanel 0.10.1 on Ubuntu shrinks the whole panel to a few hundred pixels
-# when the pager plugin is loaded (newer GLib); Debian ships 0.11 or an
-# older GLib and is not affected. Drop the pager from the default panel.
-PANEL=/etc/xdg/lxpanel/LXDE/panels/panel
-if [ "$FLAVOR" = lxde ] && [ "$DISTRO" = ubuntu ] && [ -f "$PANEL" ]; then
-  awk '
-    /^Plugin[ \t]*\{/ { inblock = 1; buf = $0 "\n"; next }
-    inblock { buf = buf $0 "\n"; if ($0 ~ /^\}/) { inblock = 0; if (buf !~ /type = pager/) printf "%s", buf } ; next }
-    { print }
-  ' "$PANEL" > "$PANEL.new" && mv "$PANEL.new" "$PANEL"
+# Debian 13 moved the GNOME X11 session into its own package.
+if [ "$FLAVOR" = gnome ]; then
+  install_available gnome-session-xsession
 fi
 
 # Browser: Chromium on every image. Ubuntu's chromium package only installs
@@ -95,6 +102,51 @@ if [ "$DISTRO" = ubuntu ]; then
   apt-get update
 fi
 $APT_INSTALL chromium
+
+# Xvfb names its only monitor "screen". xfdesktop has no backdrop for that
+# name and falls back to a plain colour, so give it the Xfce wallpaper. The
+# migration version keeps xfdesktop 4.20 from rewriting these defaults.
+XFDESKTOP_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+if [ "$FLAVOR" = xfce4 ] && [ ! -e "$XFDESKTOP_XML" ]; then
+  for img in xfce-shapes.svg xfce-verticals.svg xfce-blue.jpg; do
+    [ -f "/usr/share/backgrounds/xfce/$img" ] || continue
+    cat > "$XFDESKTOP_XML" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/$img"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="last-settings-migration-version" type="uint" value="1"/>
+</channel>
+XML
+    break
+  done
+fi
+
+if [ "$FLAVOR" = gnome ]; then
+  if ! ls /usr/share/xsessions/gnome-xorg.desktop /usr/share/xsessions/ubuntu-xorg.desktop >/dev/null 2>&1 \
+     && ! ls /usr/share/xsessions/gnome.desktop >/dev/null 2>&1; then
+    echo "FLAVOR=gnome: no GNOME X11 session on $DISTRO $VERSION_ID" >&2
+    exit 1
+  fi
+  # gsd-power exits without logind; as a required session component it
+  # would end the session in the "Oh no! Something has gone wrong" screen.
+  sed -i 's/org\.gnome\.SettingsDaemon\.Power;//' /usr/share/gnome-session/sessions/*.session
+  # Dock favorites that exist in this image; the Ubuntu defaults are snaps.
+  # ubuntu-settings sets them in a [org.gnome.shell:ubuntu] section, which
+  # wins over a plain section in the Ubuntu session, so set both.
+  favs="favorite-apps = ['chromium.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']"
+  printf '[org.gnome.shell]\n%s\n\n[org.gnome.shell:ubuntu]\n%s\n' "$favs" "$favs" \
+    > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
+  glib-compile-schemas /usr/share/glib-2.0/schemas
+fi
 
 apt-get autoremove -y
 apt-get clean

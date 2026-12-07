@@ -61,18 +61,17 @@ impl std::fmt::Display for Resolution {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Desktop {
-    Lxde,
-    Lxqt,
     Xfce4,
+    /// GNOME Shell on X11 (Ubuntu session on Ubuntu).
+    Gnome,
 }
 
 impl Desktop {
     pub fn parse(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "lxde" => Ok(Self::Lxde),
-            "lxqt" => Ok(Self::Lxqt),
             "xfce" | "xfce4" => Ok(Self::Xfce4),
-            other => bail!("unknown desktop {other:?}, expected lxde, lxqt or xfce4"),
+            "gnome" => Ok(Self::Gnome),
+            other => bail!("unknown desktop {other:?}, expected xfce4 or gnome"),
         }
     }
 }
@@ -86,7 +85,6 @@ pub struct Config {
     pub password: String,
     pub vnc_password: Option<String>,
     pub x11vnc_args: Vec<String>,
-    pub openbox_args: Vec<String>,
     /// Fixed resolution from `RESOLUTION`. When set the web client does not
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
@@ -149,7 +147,6 @@ impl Config {
             password: get("PASSWORD").unwrap_or_else(|| "ubuntu".into()),
             vnc_password: get("VNC_PASSWORD"),
             x11vnc_args: split("X11VNC_ARGS")?,
-            openbox_args: split("OPENBOX_ARGS")?,
             resolution: get("RESOLUTION")
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
@@ -164,7 +161,7 @@ impl Config {
             http_password: get("HTTP_PASSWORD"),
             relative_url_root,
             alsadev: get("ALSADEV"),
-            desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "lxde".into()))?,
+            desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "xfce4".into()))?,
             frontend_dir: get("VNCD_FRONTEND_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/usr/local/lib/web/frontend".into()),
@@ -240,7 +237,7 @@ mod tests {
         assert_eq!(c.ssl_port, None);
         assert_eq!(c.resolution, None);
         assert_eq!(c.initial_resolution(), DEFAULT_RESOLUTION);
-        assert_eq!(c.desktop, Desktop::Lxde);
+        assert_eq!(c.desktop, Desktop::Xfce4);
         assert!(c.x11vnc_args.is_empty());
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
     }
@@ -251,7 +248,6 @@ mod tests {
             ("USER", "doro"),
             ("PASSWORD", "secret"),
             ("X11VNC_ARGS", "-multiptr -noxdamage"),
-            ("OPENBOX_ARGS", "--startup \"/usr/bin/galculator --x\""),
             ("RESOLUTION", "1920x1080"),
             ("SSL_PORT", "443"),
             ("RELATIVE_URL_ROOT", "/approot/"),
@@ -262,7 +258,6 @@ mod tests {
         assert_eq!(c.home, PathBuf::from("/home/doro"));
         assert_eq!(c.password, "secret");
         assert_eq!(c.x11vnc_args, vec!["-multiptr", "-noxdamage"]);
-        assert_eq!(c.openbox_args, vec!["--startup", "/usr/bin/galculator --x"]);
         assert_eq!(
             c.resolution,
             Some(Resolution {
@@ -292,7 +287,7 @@ mod tests {
         assert!(cfg(&[("USER", "bad user")]).is_err());
         assert!(cfg(&[("USER", "../etc")]).is_err());
         assert!(cfg(&[("SSL_PORT", "https")]).is_err());
-        assert!(cfg(&[("VNCD_DESKTOP", "gnome")]).is_err());
+        assert!(cfg(&[("VNCD_DESKTOP", "kde")]).is_err());
     }
 
     #[test]

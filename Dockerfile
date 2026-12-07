@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Build arguments:
-#   BASE_IMAGE      ubuntu:24.04 (default), ubuntu:26.04, debian:12, debian:13
-#   FLAVOR          lxde (default), lxqt, xfce4
+#   BASE_IMAGE      ubuntu:24.04 (default), ubuntu:26.04, debian:13
+#   FLAVOR          xfce4 (default), gnome (not on ubuntu:26.04)
 #   VIDEO           true installs ffmpeg for video mode (?video); default false
 #   NOVNC_VERSION   noVNC release tag without the leading "v"
 #
@@ -41,7 +41,7 @@ RUN apk add --no-cache curl \
 # runtime image
 ################################################################################
 FROM ${BASE_IMAGE}
-ARG FLAVOR=lxde
+ARG FLAVOR=xfce4
 LABEL org.opencontainers.image.title="docker-ubuntu-vnc-desktop" \
       org.opencontainers.image.source="https://github.com/fcwu/docker-ubuntu-vnc-desktop" \
       org.opencontainers.image.licenses="Apache-2.0" \

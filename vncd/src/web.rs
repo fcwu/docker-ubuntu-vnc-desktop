@@ -746,12 +746,11 @@ mod tests {
         addr
     }
 
-    type Ws = tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >;
+    type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
     async fn ws_connect(addr: std::net::SocketAddr, path: &str) -> Ws {
-        tokio_tungstenite::connect_async(format!("ws://{addr}{path}"))
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tokio_tungstenite::client_async(format!("ws://{addr}{path}"), tcp)
             .await
             .unwrap()
             .0

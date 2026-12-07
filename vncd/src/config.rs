@@ -17,6 +17,9 @@ pub const DEFAULT_RESOLUTION: Resolution = Resolution {
     height: 768,
 };
 pub const MAX_DIMENSION: u32 = 8192;
+/// README section on terminating TLS in front of the container.
+pub const REVERSE_PROXY_DOCS: &str =
+    "https://github.com/fcwu/docker-ubuntu-vnc-desktop#running-behind-a-reverse-proxy";
 
 /// Variables that carry secrets. They are removed from the environment of
 /// every child process.
@@ -89,9 +92,9 @@ pub struct Config {
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
     pub http_port: u16,
-    pub ssl_port: Option<u16>,
-    pub ssl_cert: PathBuf,
-    pub ssl_key: PathBuf,
+    /// `SSL_PORT` was set. Built-in HTTPS was removed; it only triggers
+    /// a startup warning.
+    pub ssl_port_set: bool,
     pub http_password: Option<String>,
     /// URL prefix without leading or trailing slash.
     pub relative_url_root: Option<String>,
@@ -151,13 +154,7 @@ impl Config {
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
             http_port: port("HTTP_PORT")?.unwrap_or(80),
-            ssl_port: port("SSL_PORT")?,
-            ssl_cert: get("SSL_CERT")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| "/etc/nginx/ssl/nginx.crt".into()),
-            ssl_key: get("SSL_KEY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| "/etc/nginx/ssl/nginx.key".into()),
+            ssl_port_set: get("SSL_PORT").is_some(),
             http_password: get("HTTP_PASSWORD"),
             relative_url_root,
             alsadev: get("ALSADEV"),
@@ -176,6 +173,18 @@ impl Config {
 
     pub fn is_root(&self) -> bool {
         self.user == "root"
+    }
+
+    /// Warning to log when a removed HTTPS setting is still configured.
+    pub fn removed_https_warning(&self) -> Option<String> {
+        self.ssl_port_set.then(|| {
+            format!(
+                "SSL_PORT is set, but built-in HTTPS was removed in v3: SSL_PORT, SSL_CERT \
+                 and SSL_KEY are ignored and only plain HTTP is served on port {}. \
+                 Terminate TLS in a reverse proxy instead, see {REVERSE_PROXY_DOCS}",
+                self.http_port
+            )
+        })
     }
 
     pub fn initial_resolution(&self) -> Resolution {
@@ -234,7 +243,8 @@ mod tests {
         assert_eq!(c.user, "root");
         assert_eq!(c.home, PathBuf::from("/root"));
         assert_eq!(c.http_port, 80);
-        assert_eq!(c.ssl_port, None);
+        assert!(!c.ssl_port_set);
+        assert_eq!(c.removed_https_warning(), None);
         assert_eq!(c.resolution, None);
         assert_eq!(c.initial_resolution(), DEFAULT_RESOLUTION);
         assert_eq!(c.desktop, Desktop::Xfce4);
@@ -249,7 +259,6 @@ mod tests {
             ("PASSWORD", "secret"),
             ("X11VNC_ARGS", "-multiptr -noxdamage"),
             ("RESOLUTION", "1920x1080"),
-            ("SSL_PORT", "443"),
             ("RELATIVE_URL_ROOT", "/approot/"),
             ("ALSADEV", "hw:3,0"),
             ("VNCD_DESKTOP", "xfce4"),
@@ -265,7 +274,6 @@ mod tests {
                 height: 1080
             })
         );
-        assert_eq!(c.ssl_port, Some(443));
         assert_eq!(c.relative_url_root.as_deref(), Some("approot"));
         assert_eq!(c.alsa_capture_device(), "hw:3,1");
         assert_eq!(c.desktop, Desktop::Xfce4);
@@ -286,8 +294,24 @@ mod tests {
         assert!(cfg(&[("RESOLUTION", "99999x10")]).is_err());
         assert!(cfg(&[("USER", "bad user")]).is_err());
         assert!(cfg(&[("USER", "../etc")]).is_err());
-        assert!(cfg(&[("SSL_PORT", "https")]).is_err());
         assert!(cfg(&[("VNCD_DESKTOP", "kde")]).is_err());
+    }
+
+    #[test]
+    fn ssl_port_only_warns() {
+        let c = cfg(&[
+            ("SSL_PORT", "443"),
+            ("SSL_CERT", "/etc/nginx/ssl/nginx.crt"),
+        ])
+        .unwrap();
+        assert_eq!(c.http_port, 80);
+        let w = c.removed_https_warning().unwrap();
+        assert!(w.contains("SSL_PORT"), "{w}");
+        assert!(w.contains("#running-behind-a-reverse-proxy"), "{w}");
+        // The value is no longer parsed.
+        assert!(cfg(&[("SSL_PORT", "https")]).unwrap().ssl_port_set);
+        // Certificate paths alone do nothing.
+        assert!(!cfg(&[("SSL_KEY", "/k")]).unwrap().ssl_port_set);
     }
 
     #[test]

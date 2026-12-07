@@ -13,7 +13,7 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts X
 - [Quick Start](#quick-start)
 - [VNC Viewer](#vnc-viewer)
 - [HTTP Base Authentication](#http-base-authentication)
-- [SSL](#ssl)
+- [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Default Desktop User](#default-desktop-user)
 - [Deploy to a subdirectory (relative url root)](#deploy-to-a-subdirectory-relative-url-root)
@@ -86,20 +86,51 @@ This image provides base access authentication of HTTP via `HTTP_PASSWORD`
 docker run -p 6080:80 -e HTTP_PASSWORD=mypassword -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
 
-## SSL
+## Running behind a reverse proxy
 
-To connect with SSL, generate self signed SSL certificate first if you don't have it
+The container serves plain HTTP only. For HTTPS, put a reverse proxy in front of it that terminates TLS and forwards everything, including WebSocket upgrades (`/websockify` and `/api/clipboard`), to the HTTP port. Built-in HTTPS (`SSL_PORT`, `SSL_CERT`, `SSL_KEY`) was removed in v3.0.0; if `SSL_PORT` is still set, the container logs a warning and serves plain HTTP.
 
-```shell
-mkdir -p ssl
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout ssl/nginx.key -out ssl/nginx.crt
+Over HTTPS the browser treats the page as a secure context, so the automatic [clipboard](#clipboard) sync works from any host, not only `localhost`.
+
+**Caddy** obtains and renews certificates by itself and forwards WebSocket upgrades by default. A `Caddyfile` for a desktop container reachable as `desktop:80`:
+
+```
+desktop.example.com {
+	reverse_proxy desktop:80
+}
 ```
 
-Specify SSL port by `SSL_PORT` and mount the certificate and key at `/etc/nginx/ssl/nginx.crt` and `/etc/nginx/ssl/nginx.key` (or point `SSL_CERT` and `SSL_KEY` elsewhere). Plain HTTP on port 80 stays available.
+For a local test, use `localhost` as the site address and add `tls internal` to get a self-signed certificate.
 
-```shell
-docker run -p 6081:443 -e SSL_PORT=443 -v ${PWD}/ssl:/etc/nginx/ssl -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+**nginx** needs the upgrade headers forwarded explicitly, and long timeouts for idle VNC and `/api/state` connections:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name desktop.example.com;
+    ssl_certificate     /etc/nginx/ssl/desktop.crt;
+    ssl_certificate_key /etc/nginx/ssl/desktop.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:6080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_read_timeout 1d;
+        proxy_buffering off;
+    }
+}
 ```
+
+**Cloudflare Tunnel** (`cloudflared`) needs no certificate or open port: point a public hostname at the container's HTTP service, for example `http://desktop:80`. WebSockets pass through without extra settings. Protect the hostname with Cloudflare Access or `HTTP_PASSWORD`, since the desktop is otherwise open to anyone with the URL.
+
+To serve the desktop under a sub-path such as `https://example.com/desk/`, start the container with `RELATIVE_URL_ROOT=desk` and forward `/desk/` unchanged (without stripping the prefix).
 
 ## Screen Resolution
 
@@ -116,7 +147,7 @@ The web client syncs the clipboard with the desktop, including Chinese and other
 - Copy in the desktop (Ctrl+C or the context menu) and the text lands in your browser's clipboard.
 - Copy something on your computer, click into the desktop, and paste there with Ctrl+V (Ctrl+Shift+V in terminals). On macOS use Ctrl+V, not Cmd+V, inside the desktop.
 
-Automatic sync needs the browser's async Clipboard API, which is only available on HTTPS (see [SSL](#ssl)) or `http://localhost`. The first time, Chrome asks whether the page may see the clipboard; allow it. Without it, open the clipboard panel in the noVNC side bar: it shows the desktop clipboard, and text you type or paste there is copied to the desktop.
+Automatic sync needs the browser's async Clipboard API, which is only available on HTTPS (see [Running behind a reverse proxy](#running-behind-a-reverse-proxy)) or `http://localhost`. The first time, Chrome asks whether the page may see the clipboard; allow it. Without it, open the clipboard panel in the noVNC side bar: it shows the desktop clipboard, and text you type or paste there is copied to the desktop.
 
 VNC viewers connected to port 5900 use x11vnc's own clipboard, which the VNC protocol limits to Latin-1 text.
 
@@ -191,8 +222,6 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 | `HTTP_PASSWORD` | | Enables HTTP basic authentication with user `USER` |
 | `RESOLUTION` | adapts to the browser | Fixed screen size such as `1920x1080` |
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
-| `SSL_PORT` | | Enables HTTPS on this port |
-| `SSL_CERT`, `SSL_KEY` | `/etc/nginx/ssl/nginx.crt`, `.key` | Certificate and key for HTTPS |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well |
 | `X11VNC_ARGS` | | Extra x11vnc arguments |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0` |

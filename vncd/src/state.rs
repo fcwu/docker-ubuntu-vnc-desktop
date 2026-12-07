@@ -14,6 +14,7 @@ use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
 use crate::supervisor::Supervisor;
+use crate::xrandr;
 
 /// Abstraction over process control so the HTTP layer can be tested
 /// without X.
@@ -21,8 +22,8 @@ pub trait Desktop: Send + Sync + 'static {
     fn healthy(&self) -> bool;
     /// Restart the X group at `res`.
     fn restart(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, ()>;
-    /// Toggle x11vnc framebuffer updates (`true` = video mode, no fb).
-    fn set_video(&self, on: bool) -> futures_util::future::BoxFuture<'_, ()>;
+    /// Change the size of the running X screen, keeping the session.
+    fn resize(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, anyhow::Result<()>>;
 }
 
 pub struct SupervisedDesktop {
@@ -43,21 +44,47 @@ impl Desktop for SupervisedDesktop {
         })
     }
 
-    fn set_video(&self, on: bool) -> futures_util::future::BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let mut cmd = Command::new("x11vnc");
-            cmd.args([
-                "-display",
-                DISPLAY,
-                "-remote",
-                if on { "nofb" } else { "fb" },
-            ]);
-            cmd.env("DISPLAY", DISPLAY);
-            if let Err(e) = procs::output(&mut cmd, Duration::from_secs(5)).await {
-                warn!("failed to set x11vnc fb: {e:#}");
-            }
-        })
+    fn resize(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(resize_live(res))
     }
+}
+
+/// How often a resize is applied before `vncd` gives up, and how long the
+/// screen must keep the new size: GNOME's mutter sometimes puts the output
+/// back to its preferred mode right after a RANDR change from outside.
+const RESIZE_TRIES: u32 = 3;
+const RESIZE_SETTLE: Duration = Duration::from_millis(1500);
+const XRANDR_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn xrandr(args: &[String]) -> anyhow::Result<String> {
+    let mut cmd = Command::new("xrandr");
+    cmd.args(args).env("DISPLAY", DISPLAY);
+    let (code, out) = procs::output(&mut cmd, XRANDR_TIMEOUT).await?;
+    if code != 0 {
+        anyhow::bail!("xrandr {} exited with {code}", args.join(" "));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+async fn query_screen() -> anyhow::Result<xrandr::Screen> {
+    let text = xrandr(&[]).await?;
+    xrandr::parse(&text).ok_or_else(|| anyhow::anyhow!("cannot parse xrandr output: {text}"))
+}
+
+async fn resize_live(res: Resolution) -> anyhow::Result<()> {
+    for attempt in 1..=RESIZE_TRIES {
+        let screen = query_screen().await?;
+        for args in xrandr::plan(&screen, res) {
+            xrandr(&args).await?;
+        }
+        tokio::time::sleep(RESIZE_SETTLE).await;
+        let now = query_screen().await?.current;
+        if now == res {
+            return Ok(());
+        }
+        warn!("screen is {now} after resizing to {res} (try {attempt}/{RESIZE_TRIES})");
+    }
+    anyhow::bail!("the screen did not keep the size {res}")
 }
 
 pub struct AppState {
@@ -69,8 +96,6 @@ pub struct AppState {
     resolution: Mutex<Resolution>,
     size_changed_count: AtomicU32,
     health: AtomicBool,
-    /// Last video mode sent to x11vnc since it was (re)started.
-    video: Mutex<Option<bool>>,
     restart_lock: tokio::sync::Mutex<()>,
 }
 
@@ -107,7 +132,6 @@ impl AppState {
             event,
             size_changed_count: AtomicU32::new(0),
             health: AtomicBool::new(false),
-            video: Mutex::new(None),
             restart_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -155,36 +179,23 @@ impl AppState {
         }
     }
 
-    /// Without ffmpeg there is no video stream, so x11vnc keeps sending the
-    /// framebuffer even when the client asks for video mode.
-    pub async fn switch_video(&self, on: bool) {
-        let on = on && self.cfg.ffmpeg.is_some();
-        let changed = {
-            let mut v = self.video.lock().unwrap();
-            let changed = *v != Some(on);
-            *v = Some(on);
-            changed
-        };
-        if changed {
-            self.desktop.set_video(on).await;
-        }
-    }
-
     pub async fn reset(&self, size: Option<Resolution>, wait: Duration) -> ResetOutcome {
         let _guard = self.restart_lock.lock().await;
-        let res = {
-            let mut r = self.resolution.lock().unwrap();
-            if let Some(s) = size {
-                *r = s;
-                self.size_changed_count.fetch_add(1, Ordering::SeqCst);
+        if let Some(res) = size {
+            info!("resizing desktop to {res}");
+            let live = self.desktop.resize(res).await;
+            *self.resolution.lock().unwrap() = res;
+            self.size_changed_count.fetch_add(1, Ordering::SeqCst);
+            match live {
+                Ok(()) => self.notify(),
+                Err(e) => {
+                    warn!("live resize failed, restarting the desktop instead: {e:#}");
+                    self.restart(res).await;
+                }
             }
-            *r
-        };
-        info!("restarting desktop at {res}");
-        self.desktop.restart(res).await;
-        *self.video.lock().unwrap() = None;
-        self.health.store(false, Ordering::SeqCst);
-        self.notify();
+        } else {
+            self.restart(self.resolution()).await;
+        }
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             if self.refresh_health() {
@@ -195,6 +206,13 @@ impl AppState {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    async fn restart(&self, res: Resolution) {
+        info!("restarting desktop at {res}");
+        self.desktop.restart(res).await;
+        self.health.store(false, Ordering::SeqCst);
+        self.notify();
     }
 
     pub fn reset_size_count(&self) {

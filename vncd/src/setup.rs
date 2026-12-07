@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -130,21 +130,33 @@ fn prepare_runtime_dir(cfg: &Config, uid: Uid, gid: Gid) -> Result<()> {
     Ok(())
 }
 
+/// The fixed key VNC uses to obfuscate stored passwords, with the bits of
+/// each byte reversed for standard DES (VNC's d3des reads bits LSB first).
+const VNC_PASSWORD_KEY: [u8; 8] = [0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0];
+
+/// Contents of a VNC password file (`-rfbauth`): the first 8 bytes of the
+/// password, padded with zeros, encrypted with DES under the fixed key.
+fn vnc_password_bytes(password: &str) -> [u8; 8] {
+    use des::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+    let mut block = [0u8; 8];
+    let p = password.as_bytes();
+    let n = p.len().min(8);
+    block[..n].copy_from_slice(&p[..n]);
+    let cipher = des::Des::new(GenericArray::from_slice(&VNC_PASSWORD_KEY));
+    cipher.encrypt_block(GenericArray::from_mut_slice(&mut block));
+    block
+}
+
 fn write_vnc_password(password: &str) -> Result<PathBuf> {
     let path = PathBuf::from(VNC_PASSWORD_FILE);
     let _ = fs::remove_file(&path);
-    // Runs before any other process exists in the container, so the password
-    // on this short-lived command line is not visible to anything else.
-    run_cmd(
-        Command::new("x11vnc")
-            .args(["-storepasswd", password, VNC_PASSWORD_FILE])
-            .stdout(Stdio::null()),
-        None,
-    )?;
-    if !path.exists() {
-        bail!("x11vnc did not write {VNC_PASSWORD_FILE}");
-    }
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&path)
+        .with_context(|| format!("cannot create {VNC_PASSWORD_FILE}"))?;
+    f.write_all(&vnc_password_bytes(password))?;
     Ok(path)
 }
 
@@ -160,4 +172,26 @@ fn chown_recursive(path: &Path, uid: Uid, gid: Gid) -> Result<()> {
 
 fn chgrp_recursive(path: &Path, group: &str) -> Result<()> {
     run_cmd(Command::new("chgrp").arg("-R").arg(group).arg(path), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Expected bytes come from `x11vnc -storepasswd`; TigerVNC reads the
+    /// same format.
+    #[test]
+    fn vnc_password_file_matches_x11vnc() {
+        assert_eq!(hex(&vnc_password_bytes("secret")), "2e2dbf576eb06c9e");
+        assert_eq!(hex(&vnc_password_bytes("ab")), "f9b845297cb5d3f2");
+        // Only the first 8 characters count.
+        assert_eq!(
+            hex(&vnc_password_bytes("password12345")),
+            "dbd83cfd727a1458"
+        );
+    }
 }

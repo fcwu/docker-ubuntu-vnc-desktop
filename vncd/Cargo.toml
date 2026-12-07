@@ -10,6 +10,7 @@ publish = false
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+des = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nix = { version = "0.30", features = ["process", "signal", "user", "fs", "poll"] }
 serde = { version = "1", features = ["derive"] }

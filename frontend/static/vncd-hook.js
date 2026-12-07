@@ -4,8 +4,8 @@
 //    "disconnected") to the parent page whenever it changes.
 // 2. Syncs the clipboard with the desktop over vncd's /api/clipboard
 //    WebSocket instead of RFB cut text, which x11vnc limits to Latin-1.
-// 3. Adds a "Fit desktop to window" button to the control bar. After the
-//    user confirms, the parent page resizes the screen with /api/reset.
+// 3. Adds a "Fit desktop to window" button to the control bar. A click
+//    makes the parent page resize the screen with /api/reset.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
@@ -148,24 +148,18 @@ connectChannel();
 // ---------------------------------------------------------------------------
 // Fit desktop to window
 //
-// A resize restarts Xvfb, the desktop session and x11vnc, so every open
-// window closes. The button asks first. The parent page sends the request
-// because it owns the API calls and knows whether RESOLUTION fixes the size;
-// noVNC reconnects by itself once x11vnc is back.
+// The screen changes size live: open windows stay and noVNC keeps its
+// connection. The parent page sends the request because it owns the API
+// calls and knows whether RESOLUTION fixes the size.
 
 const embedded = window.parent !== window;
 let fixedResolution = false;
 let resizeButton = null;
-let resizeDialog = null;
 
 const resizeStyle = document.createElement('style');
 resizeStyle.textContent = `
 :root:not(.noVNC_connected) #vncd_resize_button { display: none; }
 #noVNC_control_bar .noVNC_button.vncd_disabled { opacity: 0.4; cursor: default; }
-#vncd_resize_dlg { position: relative; transform: translateY(-50px); max-width: 420px; }
-#vncd_resize_dlg.noVNC_open { transform: translateY(0); }
-#vncd_resize_dlg form > div { margin-bottom: 10px; }
-#vncd_resize_warning { font-weight: bold; }
 `;
 document.head.appendChild(resizeStyle);
 
@@ -181,7 +175,7 @@ function addResizeButton() {
   b.src = '../vncd-resize.svg';
   b.id = 'vncd_resize_button';
   b.className = 'noVNC_button';
-  b.addEventListener('click', openResizeDialog);
+  b.addEventListener('click', fitToWindow);
   fullscreen.after(b);
   resizeButton = b;
   updateResizeButton();
@@ -198,69 +192,11 @@ function updateResizeButton() {
     _('Fit desktop to window');
 }
 
-function buildResizeDialog() {
-  const layer = document.createElement('div');
-  layer.className = 'noVNC_center noVNC_connect_layer';
-  layer.innerHTML = `
-    <div id="vncd_resize_dlg" class="noVNC_panel" role="dialog" aria-modal="true"><form>
-      <div class="noVNC_heading" id="vncd_resize_heading"></div>
-      <div id="vncd_resize_sizes"></div>
-      <div id="vncd_resize_warning"></div>
-      <div class="button_row">
-        <input id="vncd_resize_confirm" type="submit">
-        <input id="vncd_resize_cancel" type="button">
-      </div>
-    </form></div>`;
-  document.body.appendChild(layer);
-  const dlg = layer.firstElementChild;
-  dlg.setAttribute('aria-labelledby', 'vncd_resize_heading');
-  const form = dlg.querySelector('form');
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    closeResizeDialog();
-    if (!fixedResolution) postToParent({ from: 'novnc', action: 'resize' });
-  });
-  form.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeResizeDialog();
-    }
-  });
-  document.getElementById('vncd_resize_cancel').addEventListener('click', closeResizeDialog);
-  return dlg;
-}
-
-function openResizeDialog() {
+function fitToWindow() {
   if (fixedResolution || !UI.rfb) return;
-  if (!resizeDialog) resizeDialog = buildResizeDialog();
   if (typeof UI.closeAllPanels === 'function') UI.closeAllPanels();
-  document.getElementById('vncd_resize_heading').textContent = _('Fit desktop to window');
-  showResizeSizes();
-  document.getElementById('vncd_resize_warning').textContent =
-    _('Resizing restarts the desktop: open windows will close and unsaved work will be lost.');
-  document.getElementById('vncd_resize_confirm').value = _('Resize');
-  document.getElementById('vncd_resize_cancel').value = _('Cancel');
-  resizeDialog.classList.add('noVNC_open');
-  document.getElementById('vncd_resize_cancel').focus();
-}
-
-// The new size is the VNC view, which the parent page also sends.
-function showResizeSizes() {
-  const cur = UI.rfb ? UI.rfb._fbWidth + 'x' + UI.rfb._fbHeight : '?';
-  const next = window.innerWidth + 'x' + window.innerHeight;
-  document.getElementById('vncd_resize_sizes').textContent =
-    _('Resize the desktop from %1 to %2?').replace('%1', cur).replace('%2', next);
-}
-
-window.addEventListener('resize', () => {
-  if (resizeDialog && resizeDialog.classList.contains('noVNC_open')) showResizeSizes();
-});
-
-function closeResizeDialog() {
-  if (!resizeDialog || !resizeDialog.classList.contains('noVNC_open')) return;
-  resizeDialog.classList.remove('noVNC_open');
-  if (UI.rfb && typeof UI.rfb.focus === 'function') UI.rfb.focus();
+  postToParent({ from: 'novnc', action: 'resize' });
+  if (typeof UI.rfb.focus === 'function') UI.rfb.focus();
 }
 
 // The parent page tells whether RESOLUTION fixes the screen size.
@@ -275,7 +211,6 @@ window.addEventListener('message', (event) => {
   if (data && data.from === 'vncd' && typeof data.fixedResolution === 'boolean') {
     fixedResolution = data.fixedResolution;
     updateResizeButton();
-    if (fixedResolution) closeResizeDialog();
   }
 });
 
@@ -285,7 +220,7 @@ addResizeButton();
 window.vncdResize = {
   get embedded() { return embedded; },
   get fixedResolution() { return fixedResolution; },
-  open: openResizeDialog,
+  fit: fitToWindow,
 };
 window.vncdClipboard = {
   get asyncClipboard() { return asyncClipboard; },

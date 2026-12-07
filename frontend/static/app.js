@@ -68,8 +68,8 @@
       location.origin);
   }
 
-  // The user confirmed "Fit desktop to window" in noVNC. The X group
-  // restarts; noVNC reconnects on its own, so the frame is not reloaded.
+  // The user clicked "Fit desktop to window" in noVNC. The X screen changes
+  // size live: noVNC keeps its connection and receives the new size.
   async function resizeToWindow() {
     if (resizing || fixedResolution !== false) return;
     resizing = true;
@@ -143,7 +143,7 @@
 
   async function updateStatus() {
     const { w, h } = frameSize();
-    const params = { video: videoMode ? 'true' : 'false', id: stateID, w: w, h: h };
+    const params = { id: stateID };
     try {
       const body = await getJSON('api/state', params);
       if (body.code !== 200) {
@@ -165,16 +165,21 @@
       }
 
       // Adaptive resolution: fit the X screen to the window once, until
-      // /resize resets the counter.
+      // /resize resets the counter. The resize is live, so a connected
+      // noVNC follows it without a reload.
       if (!body.data.config.fixedResolution && body.data.config.sizeChangedCount === 0) {
         showError('Resizing the desktop to ' + w + 'x' + h + '...');
-        const reset = await getJSON('api/reset', params);
+        const reset = await getJSON('api/reset', { w: w, h: h });
         if (reset.code !== 200) {
           countError();
           showError(reset.errorMessage || 'Resize failed');
         } else {
           showError('');
-          reconnect(true);
+          // The stream captured the old screen.
+          if (videoMode && videoState !== 'stopped') {
+            videoState = 'stopped';
+            reconnect(false);
+          }
         }
       }
 

@@ -2,7 +2,7 @@
 
 ## Components
 
-- An Ubuntu or Debian base system with Xvfb, x11vnc, a desktop (Xfce or GNOME) and Chromium
+- An Ubuntu or Debian base system with TigerVNC's Xvnc, a desktop (Xfce or GNOME) and Chromium
 - `vncd`, a static Rust binary at `/usr/local/bin/vncd`, which is the entrypoint
 - noVNC from an upstream release, served as static files
 - A small static web client (`frontend/`) that wraps noVNC
@@ -12,9 +12,9 @@
 ```
 browser ──HTTP/WS──▶ vncd :80 / :6081   (plain HTTP; TLS ends at a reverse proxy in front)
                       ├─ static files  /usr/local/lib/web/frontend
-                      ├─ /websockify   ──TCP──▶ x11vnc :5900 ──▶ Xvfb :1
+                      ├─ /websockify   ──TCP──▶ Xvnc :5900 (X server :1 and VNC server)
                       ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard
-                      └─ supervisor    Xvfb, desktop session, x11vnc, conf.d programs
+                      └─ supervisor    Xvnc, desktop session, conf.d programs
 vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ```
 
@@ -24,17 +24,21 @@ vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 
 1. Read the environment variables (see README).
 2. Prepare the desktop user: create the account, set its password, copy default settings from `/root`, create the VNC password file. For GNOME, remove `/run/systemd/seats` so GNOME Shell does not look for logind.
-3. Start the listeners, then the programs in priority order: Xvfb (waits until `/tmp/.X11-unix/X1` exists), for GNOME a system D-Bus daemon (waits for its socket), the desktop session, x11vnc, then programs from `/etc/supervisor/conf.d/*.conf`.
+3. Start the listeners, then the programs in priority order: Xvnc (waits until `/tmp/.X11-unix/X1` exists), for GNOME a system D-Bus daemon (waits for its socket), the desktop session, then programs from `/etc/supervisor/conf.d/*.conf`.
 
 ## Process supervision
 
 `vncd` is PID 1 and a child subreaper. It reaps every exited process, including orphans of desktop applications. Each supervised program runs in its own session; a program that exits is restarted with a backoff of 1 to 10 seconds, and its process group is killed so leftovers do not pile up. On SIGTERM the programs are stopped in reverse priority order, SIGTERM first and SIGKILL after 5 seconds.
 
+## Resizing
+
+Xvnc changes its screen size through RANDR and tells VNC clients the new size (ExtendedDesktopSize), so a resize keeps the desktop session, its windows and the VNC connection. For `api/reset?w=W&h=H`, `vncd` runs `xrandr`: it adds a mode `WxH` to the output if there is none and selects it with `--output --mode`, without `--fb`. GNOME's mutter sometimes puts the output back to its preferred mode right after such an outside change, so `vncd` checks the size 1.5 seconds later and sets it again, up to three times. If that fails, it restarts the X group at the new size. VNC clients cannot resize the screen themselves (`-AcceptSetDesktopSize=0`), so the size in `api/state` stays the real one. Xvfb could not do this: its RANDR maximum is its start size and it has a single mode.
+
 ## Web client
 
-On load the client polls `api/state`. Unless `RESOLUTION` is set, the first poll calls `api/reset` with the window size, which restarts Xvfb, the desktop and x11vnc at that size. noVNC runs in an iframe with automatic reconnect; a module injected into noVNC's `vnc.html` reports the connection state to the client, which reloads noVNC if it stays disconnected.
+On load the client polls `api/state`. Unless `RESOLUTION` is set, the first poll calls `api/reset` with the window size. noVNC runs in an iframe with automatic reconnect; a module injected into noVNC's `vnc.html` reports the connection state to the client, which reloads noVNC if it stays disconnected.
 
-The clipboard bypasses RFB: libvncserver drops the text noVNC sends with the Extended Clipboard extension, and x11vnc sends desktop text as Latin-1. The same injected module talks to `api/clipboard` instead. In `vncd` a thread connected to `:1` with x11rb watches `CLIPBOARD` through XFIXES, reads it as `UTF8_STRING` and publishes it; text from a browser makes `vncd` the owner of `CLIPBOARD` and `PRIMARY`. The client writes desktop text to the browser clipboard and reads the browser clipboard when the VNC view gains focus (async Clipboard API, secure contexts only), and the noVNC clipboard panel uses the same channel.
+The clipboard bypasses RFB: the channel predates Xvnc, when x11vnc dropped the text noVNC sends with the Extended Clipboard extension and sent desktop text as Latin-1. The same injected module talks to `api/clipboard` instead. In `vncd` a thread connected to `:1` with x11rb watches `CLIPBOARD` through XFIXES, reads it as `UTF8_STRING` and publishes it; text from a browser makes `vncd` the owner of `CLIPBOARD` and `PRIMARY`. The client writes desktop text to the browser clipboard and reads the browser clipboard when the VNC view gains focus (async Clipboard API, secure contexts only), and the noVNC clipboard panel uses the same channel.
 
 Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
 

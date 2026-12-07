@@ -11,6 +11,7 @@ mod state;
 mod supervisor;
 mod web;
 mod xclip;
+mod xrandr;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -83,6 +84,9 @@ fn run() -> Result<()> {
         cfg.initial_resolution()
     );
     if let Some(w) = cfg.removed_https_warning() {
+        warn!("{w}");
+    }
+    if let Some(w) = cfg.removed_x11vnc_warning() {
         warn!("{w}");
     }
     let password_file = setup::run(&cfg)?;

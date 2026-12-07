@@ -22,7 +22,7 @@ esac
 case "$FLAVOR" in
   xfce4) DESKTOP_PKGS="xfce4 xfce4-terminal" ;;
   gnome)
-    # GNOME 49 and later have no X11 session, which Xvfb + x11vnc need.
+    # GNOME 49 and later have no X11 session, which Xvnc needs.
     if [ "$DISTRO" = ubuntu ] && [ "${VERSION_ID%%.*}" -ge 25 ]; then
       echo "FLAVOR=gnome is not supported on Ubuntu $VERSION_ID: its GNOME has no X11 session" >&2
       exit 1
@@ -66,7 +66,7 @@ apt-get update
 $APT_INSTALL \
   ca-certificates curl gnupg sudo procps net-tools xz-utils less \
   dbus-x11 x11-utils x11-xserver-utils xauth \
-  xvfb x11vnc \
+  tigervnc-standalone-server \
   alsa-utils mesa-utils libgl1-mesa-dri \
   zenity vim-tiny sensible-utils librsvg2-common \
   fonts-wqy-zenhei fonts-dejavu-core \
@@ -103,7 +103,7 @@ if [ "$DISTRO" = ubuntu ]; then
 fi
 $APT_INSTALL chromium
 
-# Xvfb names its only monitor "screen". xfdesktop has no backdrop for that
+# Xvnc names its only monitor "VNC-0". xfdesktop has no backdrop for that
 # name and falls back to a plain colour, so give it the Xfce wallpaper. The
 # migration version keeps xfdesktop 4.20 from rewriting these defaults.
 XFDESKTOP_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
@@ -115,7 +115,7 @@ if [ "$FLAVOR" = xfce4 ] && [ ! -e "$XFDESKTOP_XML" ]; then
 <channel name="xfce4-desktop" version="1.0">
   <property name="backdrop" type="empty">
     <property name="screen0" type="empty">
-      <property name="monitorscreen" type="empty">
+      <property name="monitorVNC-0" type="empty">
         <property name="workspace0" type="empty">
           <property name="image-style" type="int" value="5"/>
           <property name="last-image" type="string" value="/usr/share/backgrounds/xfce/$img"/>

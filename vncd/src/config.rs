@@ -87,7 +87,9 @@ pub struct Config {
     /// Login password for a non-root user (`PASSWORD`, default `ubuntu`).
     pub password: String,
     pub vnc_password: Option<String>,
-    pub x11vnc_args: Vec<String>,
+    pub xvnc_args: Vec<String>,
+    /// `X11VNC_ARGS` was set; it is ignored since Xvnc replaced x11vnc.
+    pub x11vnc_args_set: bool,
     /// Fixed resolution from `RESOLUTION`. When set the web client does not
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
@@ -149,7 +151,8 @@ impl Config {
         Ok(Self {
             password: get("PASSWORD").unwrap_or_else(|| "ubuntu".into()),
             vnc_password: get("VNC_PASSWORD"),
-            x11vnc_args: split("X11VNC_ARGS")?,
+            xvnc_args: split("XVNC_ARGS")?,
+            x11vnc_args_set: get("X11VNC_ARGS").is_some(),
             resolution: get("RESOLUTION")
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
@@ -184,6 +187,14 @@ impl Config {
                  Terminate TLS in a reverse proxy instead, see {REVERSE_PROXY_DOCS}",
                 self.http_port
             )
+        })
+    }
+
+    pub fn removed_x11vnc_warning(&self) -> Option<String> {
+        self.x11vnc_args_set.then(|| {
+            "X11VNC_ARGS is set, but x11vnc was replaced by TigerVNC Xvnc: X11VNC_ARGS is \
+             ignored. Put Xvnc options in XVNC_ARGS instead"
+                .to_string()
         })
     }
 
@@ -238,6 +249,14 @@ mod tests {
     }
 
     #[test]
+    fn x11vnc_args_are_ignored_with_a_warning() {
+        let c = cfg(&[("X11VNC_ARGS", "-multiptr")]).unwrap();
+        assert!(c.xvnc_args.is_empty());
+        let w = c.removed_x11vnc_warning().unwrap();
+        assert!(w.contains("X11VNC_ARGS") && w.contains("XVNC_ARGS"), "{w}");
+    }
+
+    #[test]
     fn defaults() {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.user, "root");
@@ -248,7 +267,8 @@ mod tests {
         assert_eq!(c.resolution, None);
         assert_eq!(c.initial_resolution(), DEFAULT_RESOLUTION);
         assert_eq!(c.desktop, Desktop::Xfce4);
-        assert!(c.x11vnc_args.is_empty());
+        assert!(c.xvnc_args.is_empty());
+        assert_eq!(c.removed_x11vnc_warning(), None);
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
     }
 
@@ -257,7 +277,7 @@ mod tests {
         let c = cfg(&[
             ("USER", "doro"),
             ("PASSWORD", "secret"),
-            ("X11VNC_ARGS", "-multiptr -noxdamage"),
+            ("XVNC_ARGS", "-ZlibLevel 1 -CompareFB 0"),
             ("RESOLUTION", "1920x1080"),
             ("RELATIVE_URL_ROOT", "/approot/"),
             ("ALSADEV", "hw:3,0"),
@@ -266,7 +286,7 @@ mod tests {
         .unwrap();
         assert_eq!(c.home, PathBuf::from("/home/doro"));
         assert_eq!(c.password, "secret");
-        assert_eq!(c.x11vnc_args, vec!["-multiptr", "-noxdamage"]);
+        assert_eq!(c.xvnc_args, vec!["-ZlibLevel", "1", "-CompareFB", "0"]);
         assert_eq!(
             c.resolution,
             Some(Resolution {

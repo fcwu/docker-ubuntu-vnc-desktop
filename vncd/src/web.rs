@@ -157,14 +157,10 @@ pub fn app(
 #[derive(Deserialize)]
 struct StateQuery {
     id: Option<i64>,
-    video: Option<String>,
 }
 
 async fn api_state(State(ctx): State<Ctx>, Query(q): Query<StateQuery>) -> Json<serde_json::Value> {
     ctx.state.wait(q.id.unwrap_or(-1), STATE_WAIT).await;
-    ctx.state
-        .switch_video(q.video.as_deref() == Some("true"))
-        .await;
     ctx.state.refresh_health();
     Json(json!({ "code": 200, "data": ctx.state.snapshot() }))
 }
@@ -533,7 +529,8 @@ mod tests {
     struct Fake {
         healthy: AtomicBool,
         restarts: Mutex<Vec<Resolution>>,
-        video: Mutex<Vec<bool>>,
+        resizes: Mutex<Vec<Resolution>>,
+        resize_fails: AtomicBool,
     }
 
     impl Desktop for Fake {
@@ -544,9 +541,15 @@ mod tests {
             self.restarts.lock().unwrap().push(res);
             Box::pin(async {})
         }
-        fn set_video(&self, on: bool) -> BoxFuture<'_, ()> {
-            self.video.lock().unwrap().push(on);
-            Box::pin(async {})
+        fn resize(&self, res: Resolution) -> BoxFuture<'_, anyhow::Result<()>> {
+            self.resizes.lock().unwrap().push(res);
+            let fail = self.resize_fails.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if fail {
+                    anyhow::bail!("xrandr failed");
+                }
+                Ok(())
+            })
         }
     }
 
@@ -648,7 +651,7 @@ mod tests {
     async fn state_long_polling() {
         let ff = fake_ffmpeg_dir();
         let path = ff.path().display().to_string();
-        let (state, fake, _d) = setup(&[("RESOLUTION", "800x600"), ("PATH", &path)]);
+        let (state, _fake, _d) = setup(&[("RESOLUTION", "800x600"), ("PATH", &path)]);
         let svc = app(state.clone(), None);
         let (_, body) = get(&svc, "/api/state?id=-1", None).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -677,48 +680,38 @@ mod tests {
         let (_, body) = waiting.await.unwrap();
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert!(v["data"]["id"].as_i64().unwrap() > id);
-        assert_eq!(
-            *fake.video.lock().unwrap(),
-            vec![false, true],
-            "fb toggled only on change"
-        );
     }
 
     #[tokio::test]
     async fn video_without_ffmpeg() {
-        let (state, fake, _d) = setup(&[("PATH", "/nonexistent")]);
+        let (state, _fake, _d) = setup(&[("PATH", "/nonexistent")]);
         let svc = app(state, None);
         let (_, body) = get(&svc, "/api/state?id=-1&video=true", None).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["data"]["config"]["videoAvailable"], false);
-        assert_eq!(
-            *fake.video.lock().unwrap(),
-            vec![false],
-            "x11vnc keeps the framebuffer when there is no stream"
-        );
         let (status, body) = get(&svc, "/api/live.flv", None).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("VIDEO=true"));
     }
 
     #[tokio::test]
-    async fn reset_and_resize() {
+    async fn reset_resizes_live() {
         let (state, fake, _d) = setup(&[]);
         let svc = app(state.clone(), None);
+        let id = state.event_id();
         let (_, body) = get(&svc, "/api/reset?w=1400&h=900", None).await;
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
             200
         );
-        assert_eq!(
-            *fake.restarts.lock().unwrap(),
-            vec![Resolution {
-                width: 1400,
-                height: 900
-            }]
+        assert_eq!(*fake.resizes.lock().unwrap(), vec![r(1400, 900)]);
+        assert!(
+            fake.restarts.lock().unwrap().is_empty(),
+            "a live resize keeps the desktop"
         );
         assert_eq!(state.snapshot().config.size_changed_count, 1);
         assert_eq!(state.snapshot().width, 1400);
+        assert!(state.event_id() > id, "long pollers see the new size");
 
         let (_, body) = get(&svc, "/api/reset?w=0&h=900", None).await;
         assert_eq!(
@@ -735,6 +728,40 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("h.length-6"));
         assert_eq!(state.snapshot().config.size_changed_count, 0);
+    }
+
+    #[tokio::test]
+    async fn reset_falls_back_to_restart() {
+        let (state, fake, _d) = setup(&[]);
+        fake.resize_fails.store(true, Ordering::SeqCst);
+        let svc = app(state.clone(), None);
+        let (_, body) = get(&svc, "/api/reset?w=1280&h=720", None).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            200
+        );
+        assert_eq!(*fake.resizes.lock().unwrap(), vec![r(1280, 720)]);
+        assert_eq!(*fake.restarts.lock().unwrap(), vec![r(1280, 720)]);
+        assert_eq!(state.snapshot().width, 1280);
+        assert_eq!(state.snapshot().config.size_changed_count, 1);
+    }
+
+    #[tokio::test]
+    async fn reset_without_size_restarts() {
+        let (state, fake, _d) = setup(&[]);
+        let svc = app(state.clone(), None);
+        let (_, body) = get(&svc, "/api/reset", None).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"],
+            200
+        );
+        assert!(fake.resizes.lock().unwrap().is_empty());
+        assert_eq!(*fake.restarts.lock().unwrap(), vec![r(1024, 768)]);
+        assert_eq!(state.snapshot().config.size_changed_count, 0);
+    }
+
+    fn r(width: u32, height: u32) -> Resolution {
+        Resolution { width, height }
     }
 
     async fn serve(svc: axum::routing::RouterIntoService<Body>) -> std::net::SocketAddr {

@@ -138,7 +138,7 @@ impl Supervisor {
         self.stop(|_| true).await;
     }
 
-    /// Stop the X group, swap in new definitions (e.g. a new Xvfb size) and
+    /// Stop the X group, swap in new definitions (e.g. a new Xvnc size) and
     /// start it again.
     pub async fn restart_x_group(&self, specs: Vec<ProgramSpec>) {
         let in_group = |s: &Slot| s.spec.lock().unwrap().x_group;

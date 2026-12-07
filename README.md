@@ -4,7 +4,7 @@
 
 docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian desktop: Xfce, or GNOME with the Ubuntu look.
 
-The container runs a single Rust program, `vncd`, as its entrypoint. It starts Xvfb, the desktop and x11vnc, keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
+The container runs a single Rust program, `vncd`, as its entrypoint. It starts TigerVNC's Xvnc (the X server and VNC server) and the desktop, keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 <!-- @import "[TOC]" {cmd="toc" depthFrom=2 depthTo=2 orderedList=false} -->
 
@@ -78,7 +78,8 @@ docker run -p 6080:80 -p 5900:5900 \
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
-| `X11VNC_ARGS` | | Extra x11vnc arguments |
+| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1` |
+| `X11VNC_ARGS` | | Ignored since x11vnc was replaced by Xvnc; the container logs a warning. Use `XVNC_ARGS` |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
@@ -144,9 +145,7 @@ The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
 
 The Resolution of virtual desktop adapts browser window size when first connecting the server.
 
-After resizing the browser window, click the **Fit desktop to window** button in the noVNC control bar on the left (below the full screen button). A dialog shows the current and the new size; choose **Resize** to apply it or **Cancel** to keep the current size. The client reconnects by itself, without reloading the page.
-
-Resizing restarts the desktop (Xvfb, the desktop session and x11vnc), so every open window closes and unsaved work is lost. Programs without a window keep running, and [extra programs](#extra-programs) start again on their own. The same restart happens when you open `http://127.0.0.1:6080/resize` or call `/api/reset?w=WIDTH&h=HEIGHT` directly.
+After resizing the browser window, click the **Fit desktop to window** button in the noVNC control bar on the left (below the full screen button). The desktop changes to the size of the window at once: open windows stay, the panel or dock moves to the new edge, and the client keeps its connection. Opening `http://127.0.0.1:6080/resize` or calling `/api/reset?w=WIDTH&h=HEIGHT` resizes the same way. If the live resize fails, the desktop restarts at the new size instead, which closes open windows.
 
 You may choose a fixed resolution by passing `RESOLUTION` environment variable; the button is then disabled. For example
 
@@ -202,9 +201,9 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 1. boot2docker connection issue, https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/2
 2. Multi-language supports, https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/80
 3. Autostart, https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/85#issuecomment-466778407
-4. x11vnc arguments(multiptr), https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/101
+4. Extra VNC server arguments: `XVNC_ARGS` (x11vnc and `X11VNC_ARGS` are gone since live resizing, https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/215)
 5. firefox/chrome crash (/dev/shm), https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/112
-6. resize display size without destroying container: open `/resize` or call `/api/reset?w=1280&h=720`
+6. resize display size without closing windows: open `/resize` or call `/api/reset?w=1280&h=720`
 
 ## License
 

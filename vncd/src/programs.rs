@@ -69,46 +69,41 @@ pub fn x_socket() -> PathBuf {
     PathBuf::from(format!("/tmp/.X11-unix/X{DISPLAY_NUM}"))
 }
 
-pub fn xvfb(res: Resolution) -> ProgramSpec {
-    let mut p = ProgramSpec::new(
-        "xvfb",
-        strings(&[
-            "/usr/bin/Xvfb",
-            DISPLAY,
-            "-screen",
-            "0",
-            &format!("{res}x24"),
-            "-nolisten",
-            "tcp",
+/// TigerVNC's Xvnc: the X server on `:1` and the VNC server on port 5900 in
+/// one process. It changes its screen size through RANDR, which lets
+/// `/api/reset` resize without restarting the desktop. Clients may not resize
+/// it themselves, so the size `vncd` reports stays the real one.
+pub fn xvnc(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> ProgramSpec {
+    let mut argv = strings(&[
+        "/usr/bin/Xvnc",
+        DISPLAY,
+        "-geometry",
+        &res.to_string(),
+        "-depth",
+        "24",
+        "-nolisten",
+        "tcp",
+        "-AlwaysShared",
+        "-AcceptSetDesktopSize=0",
+    ]);
+    argv.extend(["-rfbport".into(), VNC_PORT.to_string()]);
+    match password_file {
+        Some(f) => argv.extend([
+            "-SecurityTypes".into(),
+            "VncAuth".into(),
+            "-rfbauth".into(),
+            f.display().to_string(),
         ]),
-        10,
-    );
+        None => argv.extend(["-SecurityTypes".into(), "None".into()]),
+    }
+    argv.extend(cfg.xvnc_args.iter().cloned());
+    let mut p = ProgramSpec::new("xvnc", argv, 10);
     p.ready_path = Some(x_socket());
     p.cleanup = vec![
         PathBuf::from(format!("/tmp/.X{DISPLAY_NUM}-lock")),
         x_socket(),
     ];
     p
-}
-
-pub fn x11vnc(cfg: &Config, password_file: Option<&Path>) -> ProgramSpec {
-    let mut argv = strings(&[
-        "x11vnc",
-        "-display",
-        DISPLAY,
-        "-xkb",
-        "-forever",
-        "-shared",
-        "-repeat",
-        "-capslock",
-    ]);
-    argv.extend(["-rfbport".into(), VNC_PORT.to_string()]);
-    match password_file {
-        Some(f) => argv.extend(["-rfbauth".into(), f.display().to_string()]),
-        None => argv.push("-nopw".into()),
-    }
-    argv.extend(cfg.x11vnc_args.iter().cloned());
-    ProgramSpec::new("x11vnc", argv, 20)
 }
 
 pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
@@ -171,11 +166,10 @@ fn gnome(cfg: &Config, ubuntu_session: bool) -> Vec<ProgramSpec> {
     vec![bus, session]
 }
 
-/// The X group in start order: Xvfb, desktop session, x11vnc.
+/// The X group in start order: Xvnc, then the desktop session.
 pub fn x_group(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Vec<ProgramSpec> {
-    let mut v = vec![xvfb(res)];
+    let mut v = vec![xvnc(cfg, res, password_file)];
     v.extend(desktop(cfg));
-    v.push(x11vnc(cfg, password_file));
     v
 }
 
@@ -198,7 +192,7 @@ mod tests {
 
     #[test]
     fn group_order_and_args() {
-        let c = cfg(&[("X11VNC_ARGS", "-multiptr")]);
+        let c = cfg(&[("XVNC_ARGS", "-ZlibLevel 1")]);
         let g = x_group(
             &c,
             Resolution {
@@ -207,13 +201,18 @@ mod tests {
             },
             None,
         );
-        assert_eq!(names(&g), ["xvfb", "xfce4", "x11vnc"]);
-        assert_eq!(g[0].argv[4], "1280x720x24");
+        assert_eq!(names(&g), ["xvnc", "xfce4"]);
+        let x = &g[0].argv;
+        assert_eq!(x[0], "/usr/bin/Xvnc");
+        assert_eq!(x[1], ":1");
+        assert!(x.windows(2).any(|w| w == ["-geometry", "1280x720"]));
+        assert!(x.windows(2).any(|w| w == ["-rfbport", "5900"]));
+        assert!(x.windows(2).any(|w| w == ["-SecurityTypes", "None"]));
+        assert!(x.contains(&"-AcceptSetDesktopSize=0".to_string()));
+        assert!(x.contains(&"-AlwaysShared".to_string()));
+        assert_eq!(x[x.len() - 2..], ["-ZlibLevel", "1"]);
         assert_eq!(g[1].argv, ["/usr/bin/startxfce4"]);
         assert_eq!(g[1].user, None, "root desktop runs without privilege drop");
-        let vnc = &g[2].argv;
-        assert!(vnc.contains(&"-nopw".to_string()));
-        assert_eq!(vnc.last().unwrap(), "-multiptr");
         assert!(
             g.iter()
                 .all(|p| p.env.contains(&("DISPLAY".into(), ":1".into())))
@@ -231,14 +230,15 @@ mod tests {
             },
             Some(Path::new(VNC_PASSWORD_FILE)),
         );
-        let vnc = &g.last().unwrap().argv;
-        assert!(vnc.windows(2).any(|w| w == ["-rfbauth", VNC_PASSWORD_FILE]));
-        assert!(!vnc.contains(&"-nopw".to_string()));
+        let x = &g[0].argv;
+        assert!(x.windows(2).any(|w| w == ["-SecurityTypes", "VncAuth"]));
+        assert!(x.windows(2).any(|w| w == ["-rfbauth", VNC_PASSWORD_FILE]));
+        assert!(!x.contains(&"None".to_string()));
         let session = &g[1];
         assert_eq!(session.user.as_deref(), Some("doro"));
         assert!(session.env.contains(&("HOME".into(), "/home/doro".into())));
         assert_eq!(session.directory.as_deref(), Some(Path::new("/home/doro")));
-        assert_eq!(g[0].user, None, "Xvfb stays root");
+        assert_eq!(g[0].user, None, "Xvnc stays root");
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
             },
             None,
         );
-        assert_eq!(names(&g), ["xvfb", "dbus-system", "gnome", "x11vnc"]);
+        assert_eq!(names(&g), ["xvnc", "dbus-system", "gnome"]);
     }
 
     #[test]
@@ -281,11 +281,15 @@ mod tests {
     }
 
     #[test]
-    fn xvfb_waits_for_socket() {
-        let x = xvfb(Resolution {
-            width: 1,
-            height: 1,
-        });
+    fn xvnc_waits_for_socket() {
+        let x = xvnc(
+            &cfg(&[]),
+            Resolution {
+                width: 1,
+                height: 1,
+            },
+            None,
+        );
         assert_eq!(x.ready_path, Some(PathBuf::from("/tmp/.X11-unix/X1")));
         assert!(x.cleanup.contains(&PathBuf::from("/tmp/.X1-lock")));
     }

@@ -35,19 +35,19 @@ Browse http://127.0.0.1:6080/
 
 ### Image tags
 
-Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-24.04-xfce4` of the newest release. The tags of release 4.0.0:
+Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-24.04-xfce4` of the newest release. The tags of release 4.0.1:
 
 | Base | Tags |
 |------|------|
-| Ubuntu 24.04 | `4.0.0-ubuntu-24.04-xfce4`, `4.0.0-ubuntu-24.04-gnome` |
-| Ubuntu 26.04 | `4.0.0-ubuntu-26.04-xfce4` |
-| Debian 13 | `4.0.0-debian-13-xfce4`, `4.0.0-debian-13-gnome` |
+| Ubuntu 24.04 | `4.0.1-ubuntu-24.04-xfce4`, `4.0.1-ubuntu-24.04-gnome` |
+| Ubuntu 26.04 | `4.0.1-ubuntu-26.04-xfce4` |
+| Debian 13 | `4.0.1-debian-13-xfce4`, `4.0.1-debian-13-gnome` |
 
 The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). Compressed, it is about 200 MB larger than `xfce4`, and at idle it uses about 460 MiB of memory against 130 MiB for `xfce4` (measured on arm64). Ubuntu 26.04 has no `gnome` tag because GNOME 50 no longer has an X11 session. Power management and screen lock are not available, as the container has no systemd or logind.
 
 <img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
 
-Every tag has a `-video` variant, e.g. `4.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
+Every tag has a `-video` variant, e.g. `4.0.1-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
 The tags without a version, such as `ubuntu-24.04-xfce4`, were built from the old `develop` branch and no longer get updates.
 
@@ -166,7 +166,7 @@ sudo modprobe snd-aloop index=2
 Start the container
 
 ```shell
-docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/docker-ubuntu-vnc-desktop:4.0.0-ubuntu-24.04-xfce4-video
+docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/docker-ubuntu-vnc-desktop:4.0.1-ubuntu-24.04-xfce4-video
 ```
 
 where `--device /dev/snd -e ALSADEV=hw:2,0` means to grant sound device to container and set basic ASLA config to use card 2.

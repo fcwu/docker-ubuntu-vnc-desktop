@@ -130,6 +130,31 @@ XML
   done
 fi
 
+# One workspace by default (#283): an accidental touchpad swipe or wheel
+# scroll on the desktop otherwise lands on another workspace. These are
+# system defaults, so every user, including USER=, gets them and can still
+# add workspaces in the desktop's settings.
+if [ "$FLAVOR" = xfce4 ]; then
+  XFWM4_XML=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+  [ -e "$XFWM4_XML" ] || cat > "$XFWM4_XML" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="workspace_count" type="int" value="1"/>
+  </property>
+</channel>
+XML
+  # The workspace switcher (pager) has nothing to show with one workspace;
+  # drop it from the default panel. It can be added back in the panel.
+  # Only a pager entry without settings (a one-line element) is removed.
+  PANEL_XML=/etc/xdg/xfce4/panel/default.xml
+  pager_id="$(sed -n 's/.*name="plugin-\([0-9]*\)" type="string" value="pager"\/>.*/\1/p' "$PANEL_XML")"
+  if [ -n "$pager_id" ]; then
+    sed -i -e "/name=\"plugin-$pager_id\" type=\"string\" value=\"pager\"\/>/d" \
+      -e "/<value type=\"int\" value=\"$pager_id\"\/>/d" "$PANEL_XML"
+  fi
+fi
+
 if [ "$FLAVOR" = gnome ]; then
   if ! ls /usr/share/xsessions/gnome-xorg.desktop /usr/share/xsessions/ubuntu-xorg.desktop >/dev/null 2>&1 \
      && ! ls /usr/share/xsessions/gnome.desktop >/dev/null 2>&1; then
@@ -143,8 +168,16 @@ if [ "$FLAVOR" = gnome ]; then
   # ubuntu-settings sets them in a [org.gnome.shell:ubuntu] section, which
   # wins over a plain section in the Ubuntu session, so set both.
   favs="favorite-apps = ['chromium.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']"
-  printf '[org.gnome.shell]\n%s\n\n[org.gnome.shell:ubuntu]\n%s\n' "$favs" "$favs" \
-    > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
+  # One static workspace. GNOME Shell and ubuntu-settings turn dynamic
+  # workspaces on in [org.gnome.mutter:GNOME] and [org.gnome.mutter:ubuntu],
+  # so turn them off in those sections too.
+  mutter="dynamic-workspaces = false"
+  {
+    printf '[org.gnome.shell]\n%s\n\n[org.gnome.shell:ubuntu]\n%s\n\n' "$favs" "$favs"
+    printf '[org.gnome.mutter]\n%s\n\n[org.gnome.mutter:GNOME]\n%s\n\n[org.gnome.mutter:ubuntu]\n%s\n\n' \
+      "$mutter" "$mutter" "$mutter"
+    printf '[org.gnome.desktop.wm.preferences]\nnum-workspaces = 1\n'
+  } > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
   glib-compile-schemas /usr/share/glib-2.0/schemas
 fi
 

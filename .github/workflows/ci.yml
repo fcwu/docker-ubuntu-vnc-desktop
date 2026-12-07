@@ -85,6 +85,16 @@ jobs:
             done
             # The desktop session must run in a UTF-8 locale.
             docker exec desktop sh -c "tr '\\0' '\\n' < /proc/\$(pgrep -x $session)/environ" | grep -qx 'LANG=C.UTF-8'
+            # One workspace by default (#283). The window manager sets the
+            # root property once it is up.
+            desktops=""
+            for _ in $(seq 1 30); do
+              desktops="$(docker exec -e DISPLAY=:1 desktop xprop -root _NET_NUMBER_OF_DESKTOPS 2>/dev/null || true)"
+              case "$desktops" in *=*) break ;; esac
+              sleep 2
+            done
+            echo "$desktops"
+            [ "$desktops" = "_NET_NUMBER_OF_DESKTOPS(CARDINAL) = 1" ]
             if [ "${{ matrix.flavor }}" = gnome ]; then
               sleep 5
               docker exec desktop pgrep -x gnome-shell

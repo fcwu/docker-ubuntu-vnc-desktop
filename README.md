@@ -102,6 +102,8 @@ desktop.example.com {
 
 For a local test, use `localhost` as the site address and add `tls internal` to get a self-signed certificate.
 
+![The desktop over HTTPS through Caddy](screenshots/reverse-proxy-caddy-https.jpg)
+
 **nginx** needs the upgrade headers forwarded explicitly, and long timeouts for idle VNC and `/api/state` connections:
 
 ```nginx

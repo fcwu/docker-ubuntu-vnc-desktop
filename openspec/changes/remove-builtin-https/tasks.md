@@ -12,5 +12,5 @@
 ## 3. Checks
 
 - [x] 3.1 `make test` and `make lint` pass; `openspec validate remove-builtin-https` passes
-- [ ] 3.2 Build `ubuntu:24.04` + `xfce4`, run it behind Caddy with `tls internal`, open it over HTTPS in Chrome: VNC connects and the clipboard syncs; screenshot under `screenshots/`
+- [x] 3.2 Build `ubuntu:24.04` + `xfce4`, run it behind Caddy with `tls internal`, open it over HTTPS in Chrome: VNC connects and the clipboard syncs; screenshot under `screenshots/`
 - [x] 3.3 Container with `SSL_PORT=443` logs the warning and serves HTTP

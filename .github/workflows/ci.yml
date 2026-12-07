@@ -1,11 +1,14 @@
 name: ci
 
-# Changes to docs, screenshots, specs and the license do not touch the
-# images, so they skip CI. Tag pushes ignore path filters and always build.
+# main and pull requests build and test the images. A release tag such as
+# 4.0.0 (or v4.0.0) also publishes them as
+# <release>-<distro>-<version>-<flavor>[-video], plus <release> and latest for
+# ubuntu-24.04-xfce4. Changes to docs, screenshots, specs and the license do
+# not touch the images, so they skip CI; tag pushes ignore path filters.
 on:
   push:
-    branches: [develop]
-    tags: ["v*"]
+    branches: [main]
+    tags: ["[0-9]*", "v[0-9]*"]
     paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
   pull_request:
     paths-ignore: ["**.md", "screenshots/**", "openspec/**", "LICENSE"]
@@ -27,7 +30,7 @@ jobs:
 
   # Every base x flavor on both architectures, on native runners. Each job
   # builds the default image and the VIDEO=true variant (which reuses the
-  # desktop layer), smoke-tests both, and on develop pushes them as
+  # desktop layer), smoke-tests both, and on a release tag pushes them as
   # per-architecture tags that the publish job merges.
   image:
     needs: vncd
@@ -44,7 +47,7 @@ jobs:
             flavor: gnome
     env:
       IMAGE: ghcr.io/${{ github.repository }}
-      PUBLISH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')) }}
+      PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: read
       packages: write
@@ -54,11 +57,11 @@ jobs:
         run: |
           base='${{ matrix.base }}'
           platform='${{ matrix.platform }}'
-          # A v* git tag publishes <release>-<base>-<flavor>; develop publishes
-          # the floating <base>-<flavor>.
-          prefix=""
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then prefix="${GITHUB_REF_NAME#v}-"; fi
-          echo "TAG=$prefix${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
+          # The release is the git tag without a leading v; untagged builds
+          # use "test" so the per-architecture tags still have a name.
+          release="test"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then release="${GITHUB_REF_NAME#v}"; fi
+          echo "TAG=$release-${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
           echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
       - name: build
         run: |
@@ -135,13 +138,11 @@ jobs:
           docker push "$IMAGE:$TAG-$ARCH"
           docker push "$IMAGE:$TAG-video-$ARCH"
 
-  # Merge the per-architecture tags into multi-arch tags:
-  # <distro>-<version>-<flavor>[-video]. A v* git tag publishes
-  # <release>-<distro>-<version>-<flavor>[-video] instead. The publish-head
-  # job adds latest or <release>.
+  # Merge the per-architecture tags into the multi-arch tags
+  # <release>-<distro>-<version>-<flavor>[-video].
   publish:
     needs: image
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -164,22 +165,19 @@ jobs:
       - name: multi-arch tags
         run: |
           base='${{ matrix.base }}'
-          tag="${base/:/-}-${{ matrix.flavor }}"
-          version=""
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          tag="${GITHUB_REF_NAME#v}-${base/:/-}-${{ matrix.flavor }}"
           for t in "$tag" "$tag-video"; do
-            if [ -n "$version" ]; then t="$version-$t"; fi
             docker buildx imagetools create -t "$IMAGE:$t" \
               "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
           done
 
-  # latest (develop) or <release> (v* git tag) = ubuntu-24.04-xfce4, pushed
-  # after every other tag: the package page lists tags newest first and uses
-  # the newest in its docker pull line. The created annotation gives the index
-  # its own digest, so the page shows it as a new version on every run.
+  # <release> and latest = ubuntu-24.04-xfce4, pushed after every other tag:
+  # the package page lists tags newest first and uses the newest in its
+  # docker pull line. The created annotation gives the index its own digest,
+  # so the page shows it as a new version.
   publish-head:
     needs: publish
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     env:
       IMAGE: ghcr.io/${{ github.repository }}
@@ -192,14 +190,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: latest or release tag
+      - name: release and latest tags
         run: |
-          src=ubuntu-24.04-xfce4
-          dst=latest
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            dst="${GITHUB_REF_NAME#v}"
-            src="$dst-$src"
-          fi
-          docker buildx imagetools create -t "$IMAGE:$dst" \
+          release="${GITHUB_REF_NAME#v}"
+          src="$release-ubuntu-24.04-xfce4"
+          docker buildx imagetools create -t "$IMAGE:$release" -t "$IMAGE:latest" \
             --annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             "$IMAGE:$src-amd64" "$IMAGE:$src-arm64"

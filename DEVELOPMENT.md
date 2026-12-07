@@ -61,3 +61,14 @@ docker restart ubuntu-desktop-test
 ```
 
 Set `VNCD_LOG=debug` for more log output.
+
+## Release
+
+Work lands on `main`. CI builds and smoke-tests every image on each push to `main` and on pull requests, without publishing. To release, tag a commit on `main` with the version and push the tag:
+
+```shell
+git tag -a 4.1.0 -m 4.1.0
+git push origin 4.1.0
+```
+
+The tag run publishes `<version>-<base>-<flavor>[-video]` for every image, then `<version>` and `latest` for `ubuntu-24.04-xfce4` last, so the GHCR package page lists them first. A leading `v` in the tag (`v4.1.0`) is dropped from the image tags.

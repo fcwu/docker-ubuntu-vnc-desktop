@@ -35,7 +35,7 @@ The Dockerfile SHALL build natively for `linux/amd64` and `linux/arm64` with `do
 - **THEN** `vncd` in the image is an aarch64 executable and the desktop starts
 
 ### Requirement: Bundled software
-Every image SHALL contain Xvfb, x11vnc, sudo, a terminal for the flavor, `vim-tiny`, the WenQuanYi Zen Hei font, and Chromium as its web browser (from the xtradeb PPA on Ubuntu, from the archive on Debian). ffmpeg SHALL be installed only when the build argument `VIDEO` is `true`; its default is `false`. The runtime image SHALL NOT contain Python, Node.js, nginx or supervisord installed by this build.
+Every image SHALL contain TigerVNC `Xvnc`, `xrandr`, sudo, a terminal for the flavor, `vim-tiny`, the WenQuanYi Zen Hei font, and Chromium as its web browser (from the xtradeb PPA on Ubuntu, from the archive on Debian). Images SHALL NOT install Xvfb or x11vnc. ffmpeg SHALL be installed only when the build argument `VIDEO` is `true`; its default is `false`. The runtime image SHALL NOT contain Python, Node.js, nginx or supervisord installed by this build.
 
 #### Scenario: No interpreter stack
 - **WHEN** `which python3 node nginx supervisord` runs in a fresh container
@@ -44,6 +44,10 @@ Every image SHALL contain Xvfb, x11vnc, sudo, a terminal for the flavor, `vim-ti
 #### Scenario: Browser present
 - **WHEN** the desktop menu or dock is opened on any supported image
 - **THEN** a Chromium entry starts a working browser
+
+#### Scenario: VNC server
+- **WHEN** `which Xvnc xrandr Xvfb x11vnc` runs in a fresh container
+- **THEN** `Xvnc` and `xrandr` are found and `Xvfb` and `x11vnc` are not
 
 #### Scenario: Default image without ffmpeg
 - **WHEN** the image is built without `VIDEO`
@@ -89,3 +93,20 @@ In the `gnome` flavor the dock SHALL show Chromium, Files and Terminal from the 
 #### Scenario: First start
 - **WHEN** a new container of a `gnome` image is opened in the browser
 - **THEN** the dock shows Chromium, Files and Terminal without user action
+
+### Requirement: Single workspace
+Every image SHALL set one workspace as the system default for both the `xfce4` and `gnome` flavors, so a new container shows one workspace for root and for a user created with `USER=`. The default SHALL NOT stop a user from adding workspaces with the desktop's own settings. The `xfce4` default panel SHALL NOT show a workspace switcher.
+
+#### Scenario: New Xfce container
+- **WHEN** a new container of an `xfce4` image starts, with or without `USER=doro`
+- **THEN** `xprop -root _NET_NUMBER_OF_DESKTOPS` on display `:1` reports 1 and the panel shows no workspace switcher
+
+#### Scenario: New GNOME container
+- **WHEN** a new container of a `gnome` image on `ubuntu:24.04` or `debian:13` starts, with or without `USER=doro`
+- **THEN** `xprop -root _NET_NUMBER_OF_DESKTOPS` on display `:1` reports 1, and the dock and the overview work
+
+#### Scenario: User adds workspaces
+- **WHEN** a user raises the number of workspaces in Xfce's Workspaces settings (xfconf `xfwm4` `/general/workspace_count`)
+- **THEN** the desktop shows that number of workspaces
+- **WHEN** a user of a `gnome` container runs `gsettings set org.gnome.desktop.wm.preferences num-workspaces 3`, or turns dynamic workspaces back on with `gsettings set org.gnome.mutter dynamic-workspaces true`
+- **THEN** the desktop shows three workspaces, or GNOME's dynamic workspaces

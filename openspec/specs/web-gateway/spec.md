@@ -17,10 +17,10 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 
 #### Scenario: noVNC connects
 - **WHEN** noVNC connects to `ws://host:6080/websockify`
-- **THEN** it completes the RFB handshake with x11vnc
+- **THEN** it completes the RFB handshake with Xvnc
 
 ### Requirement: State API
-`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"videoAvailable":bool}}}`, where `videoAvailable` is true when `ffmpeg` was found on `PATH` at startup. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video=true` SHALL switch x11vnc into no-framebuffer mode and `video=false` back; without ffmpeg, `video=true` SHALL leave the framebuffer on.
+`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"videoAvailable":bool}}}`, where `videoAvailable` is true when `ffmpeg` was found on `PATH` at startup. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video` SHALL be accepted and ignored.
 
 #### Scenario: Long polling
 - **WHEN** a client requests `/api/state?id=<current id>` and nothing changes
@@ -38,7 +38,7 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 - **THEN** `docker inspect` reports the container health as `healthy`
 
 ### Requirement: Resize API
-`GET /api/reset?w=W&h=H` SHALL change the screen size to WxH by restarting Xvfb, the desktop session and x11vnc, increment `sizeChangedCount`, wait up to 40 seconds for all programs to be running, and return `{"code":200}`; on timeout it SHALL return `{"code":500,"errorMessage":...}`. Without `w` and `h` it SHALL restart at the current size. Sizes outside 1..8192 SHALL return `{"code":400,...}`. `GET /resize` SHALL reset `sizeChangedCount` to 0 and redirect the browser to the client page, so the client resizes the screen to the window again.
+`GET /api/reset?w=W&h=H` SHALL change the screen size to WxH without restarting the desktop: it sets the size of the running X screen through RANDR, checks that the screen has that size and sets it again when the desktop changed it back, at most 3 times. If the size is still wrong or RANDR fails, it SHALL restart the X group (Xvnc and the desktop session) at WxH instead. It SHALL increment `sizeChangedCount`, wait up to 40 seconds for all programs to be running, and return `{"code":200}`; on timeout it SHALL return `{"code":500,"errorMessage":...}`. Without `w` and `h` it SHALL restart the X group at the current size. Sizes outside 1..8192 SHALL return `{"code":400,...}`. `GET /resize` SHALL reset `sizeChangedCount` to 0 and redirect the browser to the client page, so the client resizes the screen to the window again.
 
 #### Scenario: Adaptive resolution
 - **WHEN** the web client opens in a 1400x900 browser viewport without `RESOLUTION`
@@ -47,6 +47,14 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 #### Scenario: Re-fit after a window resize
 - **WHEN** the user opens `/resize` after enlarging the browser window
 - **THEN** the screen is resized to the new window size
+
+#### Scenario: Live resize keeps the connection
+- **WHEN** noVNC is connected, a terminal window is open, and `api/reset?w=1600&h=900` is called
+- **THEN** noVNC shows a 1600x900 desktop over the same connection, without a disconnect, and the terminal window is still open
+
+#### Scenario: Fallback restart
+- **WHEN** the RANDR resize fails
+- **THEN** the X group restarts at the requested size and the response is `{"code":200}`
 
 ### Requirement: Video mode with sound
 `GET /api/live.flv` SHALL stream the screen as H.264 in FLV at 20 fps, with audio captured from the ALSA loopback device paired with `ALSADEV` (`hw:N,0` → `hw:N,1`, default `hw:2,1`) when `/dev/snd` exists. Opening the client with `?video` in the URL query or fragment SHALL play this stream instead of the VNC canvas while keyboard and mouse still go through VNC. The encoder SHALL stop when the client disconnects or stops reading the stream for 10 seconds. When ffmpeg is not installed, `/api/live.flv` SHALL return status 503 with a message naming the `VIDEO=true` build argument, and the client SHALL show the VNC view instead of the video.
@@ -64,7 +72,7 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 - **THEN** no ffmpeg process remains 15 seconds later
 
 ### Requirement: HTTP basic authentication
-When `HTTP_PASSWORD` is set, every request on the public HTTP and HTTPS ports, including WebSocket upgrades, SHALL require HTTP basic authentication with user name `USER` (default `root`) and that password, and SHALL answer 401 with a `WWW-Authenticate: Basic` header otherwise.
+When `HTTP_PASSWORD` is set, every request on the public HTTP ports, including WebSocket upgrades, SHALL require HTTP basic authentication with user name `USER` (default `root`) and that password, and SHALL answer 401 with a `WWW-Authenticate: Basic` header otherwise.
 
 #### Scenario: Missing credentials
 - **WHEN** `HTTP_PASSWORD=pw` is set and a request has no `Authorization` header
@@ -74,13 +82,6 @@ When `HTTP_PASSWORD` is set, every request on the public HTTP and HTTPS ports, i
 - **WHEN** the request carries basic credentials `root:pw`
 - **THEN** the page is served
 
-### Requirement: HTTPS
-When `SSL_PORT` is set and the certificate and key files exist (`/etc/nginx/ssl/nginx.crt` and `/etc/nginx/ssl/nginx.key`, overridable with `SSL_CERT` and `SSL_KEY`), the gateway SHALL serve the same content over TLS on `SSL_PORT` in addition to plain HTTP. When `SSL_PORT` is set and a file is missing, the gateway SHALL log a warning and serve plain HTTP only.
-
-#### Scenario: Mounted certificate
-- **WHEN** the container starts with `SSL_PORT=443` and a self-signed pair mounted at `/etc/nginx/ssl`
-- **THEN** `https://host:<published port>/` serves the client and the VNC WebSocket uses `wss://`
-
 ### Requirement: Relative URL root
 When `RELATIVE_URL_ROOT=prefix` is set, every path SHALL also be served under `/prefix/`, including the API and the WebSocket endpoint, so the container can sit behind a reverse proxy that forwards a sub-path unchanged.
 
@@ -88,16 +89,72 @@ When `RELATIVE_URL_ROOT=prefix` is set, every path SHALL also be served under `/
 - **WHEN** the container starts with `RELATIVE_URL_ROOT=approot` and a browser opens `/approot/`
 - **THEN** the desktop is shown and the WebSocket connects to `/approot/websockify`
 
-### Requirement: Fit-to-window button
-The noVNC control bar of the web client SHALL have an icon button with the tooltip "Fit desktop to window", placed after the full screen button. Clicking it SHALL open a confirm dialog in noVNC's dialog style that shows the current screen size and the size of the browser's VNC view, and says that resizing restarts the desktop and that open windows will close and unsaved work will be lost. The dialog SHALL have a Resize button and a Cancel button; Cancel and Escape SHALL close it without sending a request, and Cancel SHALL have the initial focus. Resize SHALL make the client page send `GET api/reset?w=W&h=H` with the size of the VNC view and show "Resizing the desktop to WxH..." until the request returns. The client SHALL NOT reload the page or the noVNC frame afterwards: noVNC SHALL reconnect by itself and show the desktop at the new size. When `RESOLUTION` is set, the button SHALL be disabled and its tooltip SHALL say that the screen size is fixed by `RESOLUTION`. When noVNC is opened without the client page around it, the button SHALL be hidden. The dialog and tooltip strings SHALL go through noVNC's localization function.
+### Requirement: Clipboard channel
+A WebSocket upgrade on `/api/clipboard` SHALL carry the desktop clipboard as UTF-8 text in JSON text frames. On connect the gateway SHALL send `{"text": T, "initial": true}` with the current desktop clipboard text (empty when there is none). When the desktop clipboard changes, it SHALL send `{"text": T, "initial": false}` to every connected client except the one the change came from. A client message `{"text": T}` SHALL set the desktop clipboard to `T`. Text larger than 1 MiB of UTF-8 and malformed messages SHALL be ignored without closing the connection. The endpoint SHALL be subject to `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths.
 
-#### Scenario: Cancel
-- **WHEN** the user clicks the button and then Cancel
-- **THEN** the dialog closes, no request is sent and the open windows stay
+#### Scenario: Initial text
+- **WHEN** the desktop clipboard holds `你好` and a client connects to `/api/clipboard`
+- **THEN** the first message is `{"text":"你好","initial":true}`
+
+#### Scenario: Browser sets the clipboard
+- **WHEN** a client sends `{"text":"中文 hello"}`
+- **THEN** the desktop clipboard holds `中文 hello` and every other connected client receives `{"text":"中文 hello","initial":false}`
+
+#### Scenario: Oversized text
+- **WHEN** a client sends text larger than 1 MiB
+- **THEN** the desktop clipboard is unchanged and the connection stays open
+
+#### Scenario: Authentication
+- **WHEN** `HTTP_PASSWORD` is set and a client opens `/api/clipboard` without credentials
+- **THEN** the upgrade is refused with 401
+
+### Requirement: Web client clipboard sync
+The web client SHALL exchange clipboard text with the desktop only through `/api/clipboard`, never through the RFB cut-text messages, so text outside Latin-1 survives both ways. When the async Clipboard API is available (a secure context: HTTPS or `localhost`):
+- when the VNC view gains focus, the client SHALL read the browser clipboard and send it if it differs from the text last synced with the desktop;
+- when the desktop clipboard changes, the client SHALL write the text to the browser clipboard, at once if the page has focus or else on the next focus, in which case it SHALL NOT read the browser clipboard on that focus;
+- the initial text SHALL NOT be written to the browser clipboard.
+In every context the noVNC clipboard panel SHALL show the latest desktop text, and editing it SHALL set the desktop clipboard.
+
+#### Scenario: Copy in the desktop, paste in the browser
+- **WHEN** the user selects `桌面 desktop` in a desktop application and presses Ctrl+C in Chrome on `http://localhost:6080/`
+- **THEN** the browser clipboard holds `桌面 desktop` and pasting into a page outside the VNC view shows it unchanged
+
+#### Scenario: Copy in the browser, paste in the desktop
+- **WHEN** the user copies `瀏覽器 browser` outside the VNC view, clicks into the VNC view and presses Ctrl+V in a desktop text editor
+- **THEN** the editor shows `瀏覽器 browser`
+
+#### Scenario: Insecure context
+- **WHEN** the page is opened over plain HTTP on a host other than `localhost`
+- **THEN** typing `中文` into the noVNC clipboard panel sets the desktop clipboard to `中文`, and desktop copies appear in the panel
+
+### Requirement: Removed HTTPS settings
+The gateway SHALL serve only plain HTTP and SHALL NOT listen on `SSL_PORT`. When `SSL_PORT` is set to any non-empty value, `vncd` SHALL log a warning at startup that built-in HTTPS was removed, that `SSL_PORT`, `SSL_CERT` and `SSL_KEY` are ignored, and that TLS belongs in a reverse proxy, with a link to the README section "Running behind a reverse proxy"; it SHALL then start normally and serve plain HTTP on `HTTP_PORT`. The value of `SSL_PORT` SHALL NOT be parsed, so an invalid value does not stop startup.
+
+#### Scenario: Upgraded container still sets SSL_PORT
+- **WHEN** the container starts with `SSL_PORT=443` and a certificate mounted at `/etc/nginx/ssl`
+- **THEN** the log contains a warning that names `SSL_PORT` and the reverse-proxy README section, nothing listens on 443, and `http://host:<published HTTP port>/` serves the client
+
+#### Scenario: No warning by default
+- **WHEN** the container starts without `SSL_PORT`
+- **THEN** no warning about HTTPS is logged
+
+### Requirement: Reverse proxy
+The gateway SHALL work behind a reverse proxy that terminates TLS and forwards requests, including WebSocket upgrades, to `HTTP_PORT` over plain HTTP. The web client SHALL derive the WebSocket scheme, host, port and path from the page URL, so that a page loaded over `https://` connects to `wss://` on the same origin. Together with `RELATIVE_URL_ROOT`, the gateway SHALL work when the proxy forwards a sub-path unchanged.
+
+#### Scenario: Caddy with an internal certificate
+- **WHEN** Caddy with `tls internal` proxies `https://localhost:8443/` to the container's HTTP port and Chrome opens that URL
+- **THEN** the desktop is shown, noVNC connects over `wss://localhost:8443/websockify`, and the clipboard syncs both ways
+
+#### Scenario: Sub-path behind a proxy
+- **WHEN** a proxy forwards `https://example.test/desk/` unchanged to a container started with `RELATIVE_URL_ROOT=desk`
+- **THEN** the desktop is shown and the WebSocket connects to `wss://example.test/desk/websockify`
+
+### Requirement: Live fit-to-window button
+The noVNC control bar of the web client SHALL have an icon button with the tooltip "Fit desktop to window", placed after the full screen button. Clicking it SHALL make the client page send `GET api/reset?w=W&h=H` with the size of the VNC view and show "Resizing the desktop to WxH..." until the request returns, without asking for confirmation. The client SHALL NOT reload the page or the noVNC frame afterwards: noVNC keeps its connection and shows the desktop at the new size with its windows. When `RESOLUTION` is set, the button SHALL be disabled and its tooltip SHALL say that the screen size is fixed by `RESOLUTION`. When noVNC is opened without the client page around it, the button SHALL be hidden. The tooltip strings SHALL go through noVNC's localization function.
 
 #### Scenario: Resize to the window
-- **WHEN** the desktop is 1024x768, the browser's VNC view is 1400x900, and the user clicks the button and then Resize
-- **THEN** `api/reset?w=1400&h=900` is sent, the desktop restarts at 1400x900, and noVNC reconnects and shows it without a page reload
+- **WHEN** the desktop is 1024x768 with a terminal window open, the browser's VNC view is 1400x900, and the user clicks the button
+- **THEN** `api/reset?w=1400&h=900` is sent, the desktop becomes 1400x900, the terminal window is still open, and noVNC shows it without reconnecting or reloading
 
 #### Scenario: Fixed resolution
 - **WHEN** the container runs with `RESOLUTION=1920x1080`

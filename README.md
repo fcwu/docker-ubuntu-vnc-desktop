@@ -49,7 +49,7 @@ The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu D
 
 Every tag has a `-video` variant, e.g. `4.0.1-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
-The tags without a version, such as `ubuntu-24.04-xfce4`, were built from the old `develop` branch and no longer get updates.
+Every tag except `latest` starts with a release version. If `docker pull` reports `manifest unknown` for a tag such as `ubuntu-24.04-xfce4`, add a version: `4.0.1-ubuntu-24.04-xfce4`.
 
 Browser: Chromium on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
 

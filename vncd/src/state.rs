@@ -9,11 +9,13 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use crate::agent::Agent;
 use crate::clipboard::ClipboardHub;
 use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
 use crate::supervisor::Supervisor;
+use crate::xagent::XAgent;
 use crate::xrandr;
 
 /// Abstraction over process control so the HTTP layer can be tested
@@ -92,6 +94,8 @@ pub struct AppState {
     pub desktop: Arc<dyn Desktop>,
     /// Clipboard text shared by `/api/clipboard` and the X bridge.
     pub clipboard: Arc<ClipboardHub>,
+    /// Screenshots and input for the agent API.
+    pub agent: Arc<dyn Agent>,
     event: watch::Sender<u64>,
     resolution: Mutex<Resolution>,
     size_changed_count: AtomicU32,
@@ -123,12 +127,17 @@ pub enum ResetOutcome {
 
 impl AppState {
     pub fn new(cfg: Config, desktop: Arc<dyn Desktop>) -> Arc<Self> {
+        Self::with_agent(cfg, desktop, Arc::new(XAgent::default()))
+    }
+
+    pub fn with_agent(cfg: Config, desktop: Arc<dyn Desktop>, agent: Arc<dyn Agent>) -> Arc<Self> {
         let (event, _) = watch::channel(0);
         Arc::new(Self {
             resolution: Mutex::new(cfg.initial_resolution()),
             cfg,
             desktop,
             clipboard: ClipboardHub::new(),
+            agent,
             event,
             size_changed_count: AtomicU32::new(0),
             health: AtomicBool::new(false),

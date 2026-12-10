@@ -81,6 +81,7 @@ docker run -p 6080:80 -p 5900:5900 \
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1` |
 | `X11VNC_ARGS` | | Ignored since x11vnc was replaced by Xvnc; the container logs a warning. Use `XVNC_ARGS` |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
+| `AGENT_API` | `false` | `true` serves screenshots, input and the MCP endpoint for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
 `PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
@@ -195,6 +196,46 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 ```
 
 To run a command once when the desktop starts, put a `.desktop` file in `~/.config/autostart` of the desktop user.
+
+## Agent API and MCP
+
+With `AGENT_API=true` the container is a desktop for AI agents: they can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image.
+
+```shell
+docker run -p 6080:80 -e AGENT_API=true -e HTTP_PASSWORD=secret \
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+```
+
+Add it to Claude Code as an MCP server (user `root` unless `USER` is set):
+
+```shell
+claude mcp add --transport http desktop http://localhost:6080/api/mcp \
+  --header "Authorization: Basic $(printf root:secret | base64)"
+```
+
+Then ask Claude in plain words. Some things to try:
+
+- "Take a screenshot of the desktop and tell me what is open."
+- "Open a terminal, run `uname -a` and `df -h /`, and tell me the output."
+- "Open Chromium, go to https://example.com, scroll to the bottom and tell me the link text."
+- "Drag the Chromium window to the bottom right of the screen."
+- "Open http://host.docker.internal:3000 in Chromium, sign up with a test account and tell me if any page looks broken." (`host.docker.internal` is the Docker host; on Linux add `--add-host host.docker.internal:host-gateway` to `docker run`.)
+
+The MCP tools are `screenshot`, `click`, `move`, `drag`, `scroll`, `key`, `type` and `list_windows`. The same operations as plain HTTP:
+
+```shell
+curl -u root:secret -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
+curl -u root:secret -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{"actions": [
+  {"type": "click", "x": 640, "y": 400},
+  {"type": "type", "text": "中文 hello"},
+  {"type": "key", "keys": "ctrl+s"}
+]}'
+curl -u root:secret http://localhost:6080/api/windows
+```
+
+- Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
+- Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
+- The agent API controls the desktop like a VNC viewer does. Set `HTTP_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused.
 
 ## Troubleshooting and FAQ
 

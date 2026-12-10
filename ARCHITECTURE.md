@@ -53,5 +53,15 @@ Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=
 | `api/live.flv` | FLV stream of the screen |
 | `api/clipboard` | WebSocket: `{"text","initial"}` from the desktop, `{"text"}` to it |
 | `websockify` | WebSocket bridge to the VNC server |
+| `api/screenshot?max_width=W&max_height=H` | PNG of the screen, scaled down to fit; `X-Screen-Width`/`X-Screen-Height` (agent API) |
+| `api/input` | POST `{"actions":[...]}`: pointer, keys and text through XTEST (agent API) |
+| `api/windows` | `{"code":200,"data":{"active","windows":[{"id","title","class","x","y","width","height"}]}}` (agent API) |
+| `api/mcp` | MCP Streamable HTTP endpoint without sessions, tools for the same operations (agent API) |
+
+The agent API paths answer 404 unless `AGENT_API=true`, refuse requests whose `Origin` is another site (403) and POST bodies that are not `application/json` (415).
 
 All paths are also served under `/RELATIVE_URL_ROOT/`, and any path ending in `/websockify` reaches the bridge.
+
+## Agent API
+
+`agent.rs` holds what does not need X: the input actions and their validation, xdotool key names, pixel conversion, scaling and PNG encoding. `xagent.rs` implements the `Agent` trait on `:1`; a Wayland backend would implement the same trait. Each call opens its own x11rb connection on the blocking thread pool, so a restarted X server needs no recovery, and a mutex keeps two agents from interleaving input. Screenshots use `GetImage` on the root window. Input goes through XTEST; characters that no keycode produces (Chinese, for example) are typed through spare keycodes bound with `ChangeKeyboardMapping` for the duration of the call and cleared afterwards, as `xdotool type` does. The window list reads `_NET_CLIENT_LIST`, `_NET_ACTIVE_WINDOW`, `_NET_WM_NAME` and `WM_CLASS`. `mcp.rs` answers one JSON-RPC message per POST.

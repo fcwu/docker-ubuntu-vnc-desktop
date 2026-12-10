@@ -1,0 +1,3 @@
+# Started by labwc once its Wayland socket is up.
+swaybg -c '#2e3440' >/dev/null 2>&1 &
+waybar >/dev/null 2>&1 &

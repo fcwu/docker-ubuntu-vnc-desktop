@@ -105,7 +105,8 @@ fn prepare_home(cfg: &Config, uid: Uid, gid: Gid) -> Result<()> {
         }
     }
     match cfg.desktop {
-        Desktop::Xfce4 => {}
+        // The wlroots headless backend needs no seat, so labwc needs no logind.
+        Desktop::Xfce4 | Desktop::Labwc => {}
         // gnome-shell uses logind when /run/systemd/seats exists, and
         // crashes when logind does not answer. The systemd package creates
         // the directory at build time and /run is part of the image.

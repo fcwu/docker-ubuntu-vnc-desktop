@@ -43,7 +43,7 @@ Every image SHALL contain sudo, a terminal for the flavor, `vim-tiny`, the WenQu
 - **THEN** `which ffmpeg` prints a path in the container
 
 ### Requirement: Published images
-On every push to `develop`, CI SHALL build `xfce4` and `labwc` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, and `gnome` on `ubuntu:24.04` and `debian:13`, each for `linux/amd64` and `linux/arm64`, run a smoke test of each image and of the `VIDEO=true` image of the X11 flavors, and only then publish multi-arch images to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<distro>-<version>-<flavor>`, plus `<distro>-<version>-<flavor>-video` for `xfce4` and `gnome`, with `latest` pointing at `ubuntu-24.04-xfce4`. Pull requests SHALL build and test without publishing.
+On every push to `develop`, CI SHALL build `xfce4` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, `gnome` on `ubuntu:24.04` and `debian:13`, and `labwc` on `ubuntu:26.04`, each for `linux/amd64` and `linux/arm64`, run a smoke test of each image and of the `VIDEO=true` image of the X11 flavors, and only then publish multi-arch images to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<distro>-<version>-<flavor>`, plus `<distro>-<version>-<flavor>-video` for `xfce4` and `gnome`, with `latest` pointing at `ubuntu-24.04-xfce4`. Pull requests SHALL build and test without publishing.
 
 #### Scenario: Pull the default tag
 - **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:latest` runs on an arm64 host after a push to `develop`
@@ -64,7 +64,11 @@ On every push to `develop`, CI SHALL build `xfce4` and `labwc` on `ubuntu:24.04`
 ## ADDED Requirements
 
 ### Requirement: Wayland flavor
-The `labwc` image SHALL configure labwc with a root menu that starts the terminal and Chromium, window decorations, a wallpaper and a waybar panel with a launcher, a task list, a clock and a volume indicator. Chromium SHALL run as a native Wayland client. X11 programs SHALL run through Xwayland without extra configuration. A PipeWire drop-in SHALL create a null sink named `vncd` and make it the default sink. The image SHALL NOT need `/dev/dri`, `/dev/snd` or a kernel module.
+The `labwc` flavor SHALL be built on `ubuntu:26.04` only; on any other base the build SHALL fail with a message naming Ubuntu 26.04. The `labwc` image SHALL configure labwc with a root menu that starts the terminal and Chromium, window decorations, a wallpaper and a waybar panel with a launcher, a task list, a clock and a volume indicator. Chromium SHALL run as a native Wayland client. X11 programs SHALL run through Xwayland without extra configuration. A PipeWire drop-in SHALL create a null sink named `vncd` and make it the default sink. The image SHALL NOT need `/dev/dri`, `/dev/snd` or a kernel module.
+
+#### Scenario: Unsupported base
+- **WHEN** the image is built with `BASE_IMAGE=debian:13` and `FLAVOR=labwc`
+- **THEN** the build fails with a message that the flavor needs Ubuntu 26.04
 
 #### Scenario: Native Wayland browser
 - **WHEN** Chromium is started from the panel

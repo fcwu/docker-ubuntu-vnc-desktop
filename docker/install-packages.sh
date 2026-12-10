@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install the desktop, VNC stack and browser for one flavor on Ubuntu or
-# Debian. Usage: install-packages.sh <xfce4|gnome>
-# ffmpeg for video mode is installed by the Dockerfile (build arg VIDEO).
+# Debian. Usage: install-packages.sh <xfce4|gnome|labwc>
+# ffmpeg for video mode of the X11 flavors is installed by the Dockerfile
+# (build arg VIDEO); the labwc flavor always gets it for WebRTC.
 set -eu
 
 FLAVOR="${1:-xfce4}"
@@ -19,15 +20,18 @@ case "$DISTRO" in
     ;;
 esac
 
+# The X11 flavors run Xvnc; labwc brings wayvnc and Xwayland instead.
+X11_PKGS="dbus-x11 x11-xserver-utils xauth tigervnc-standalone-server alsa-utils"
+
 case "$FLAVOR" in
-  xfce4) DESKTOP_PKGS="xfce4 xfce4-terminal" ;;
+  xfce4) DESKTOP_PKGS="$X11_PKGS xfce4 xfce4-terminal" ;;
   gnome)
     # GNOME 49 and later have no X11 session, which Xvnc needs.
     if [ "$DISTRO" = ubuntu ] && [ "${VERSION_ID%%.*}" -ge 25 ]; then
       echo "FLAVOR=gnome is not supported on Ubuntu $VERSION_ID: its GNOME has no X11 session" >&2
       exit 1
     fi
-    DESKTOP_PKGS="gnome-session gnome-shell gnome-terminal nautilus adwaita-icon-theme at-spi2-core"
+    DESKTOP_PKGS="$X11_PKGS gnome-session gnome-shell gnome-terminal nautilus adwaita-icon-theme at-spi2-core"
     if [ "$DISTRO" = ubuntu ]; then
       # ubuntu-settings carries the Ubuntu look (Yaru, accent colour, fonts)
       # as gschema overrides; wallpapers and shell extensions complete it.
@@ -39,8 +43,19 @@ case "$FLAVOR" in
       DESKTOP_PKGS="$DESKTOP_PKGS desktop-base"
     fi
     ;;
+  labwc)
+    # labwc on the wlroots headless backend, served by wayvnc. PipeWire is
+    # the sound server; ffmpeg encodes for WebRTC. Older releases ship labwc
+    # without the input method protocol the browser input bridge uses.
+    if [ "$DISTRO" != ubuntu ] || [ "${VERSION_ID%%.*}" -lt 26 ]; then
+      echo "FLAVOR=labwc is only supported on Ubuntu 26.04, not on $DISTRO $VERSION_ID" >&2
+      exit 1
+    fi
+    DESKTOP_PKGS="labwc wayvnc wlr-randr waybar foot swaybg xwayland wl-clipboard \
+      dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils ffmpeg"
+    ;;
   *)
-    echo "unknown FLAVOR '$FLAVOR': use xfce4 or gnome" >&2
+    echo "unknown FLAVOR '$FLAVOR': use xfce4, gnome or labwc" >&2
     exit 1
     ;;
 esac
@@ -65,9 +80,7 @@ apt-get update
 # shellcheck disable=SC2086
 $APT_INSTALL \
   ca-certificates curl gnupg sudo procps net-tools xz-utils less \
-  dbus-x11 x11-utils x11-xserver-utils xauth \
-  tigervnc-standalone-server \
-  alsa-utils mesa-utils libgl1-mesa-dri \
+  x11-utils mesa-utils libgl1-mesa-dri \
   zenity vim-tiny sensible-utils librsvg2-common \
   fonts-wqy-zenhei fonts-dejavu-core \
   $DESKTOP_PKGS

@@ -28,6 +28,8 @@ The three bases ship the Wayland pieces this change needs:
 ### labwc on the headless backend
 `vncd` starts labwc as the desktop user with `WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`, `WLR_LIBINPUT_NO_DEVICES=1` and one headless output, `XDG_RUNTIME_DIR=/run/user/<uid>` and `WAYLAND_DISPLAY=wayland-0`. The pixman renderer needs no GPU and no `/dev/dri`. labwc's autostart runs waybar and the wallpaper. Xwayland starts on demand for X11 programs. Chromium runs with `--ozone-platform=wayland`.
 
+The flavor is built on Ubuntu 26.04 only. Its labwc 0.9 and wayvnc 0.9 have every protocol and option this design uses; ubuntu:24.04 ships labwc 0.7.1 without the input method protocol, and one base keeps the CI matrix and the support burden small. `install-packages.sh` fails the build on any other base.
+
 labwc was chosen over sway (tiling, unfamiliar to desktop users) and over Wayfire or KDE (heavier, need GPU or logind). It is a stacking window manager with a root menu and window decorations, close to the Xfce flavor.
 
 Alternative considered: Xwayland inside labwc and keep every X11 code path. It would keep the code, but it is still X11 for every protocol `vncd` uses and would not prove the Wayland path that GNOME needs next.
@@ -36,7 +38,7 @@ Alternative considered: Xwayland inside labwc and keep every X11 code path. It w
 The supervisor gets a second process group for `labwc`, in this order: the session D-Bus daemon, PipeWire, WirePlumber, pipewire-pulse, labwc, then wayvnc once the Wayland socket exists. Restart, backoff and shutdown rules stay as they are. `/api/reset` restarts only labwc and wayvnc when the live resize fails.
 
 ### WayVNC replaces Xvnc on port 5900
-wayvnc attaches to labwc and listens on all addresses, port 5900, so `/websockify` and outside VNC clients work unchanged. On wayvnc 0.9 `vncd` passes `--disable-resizing`, so VNC clients cannot change the screen size; wayvnc 0.7 has no client resizing. labwc's headless output starts at 1280x720, so `vncd` sets the configured size with `wlr-randr` before it reports the desktop healthy.
+wayvnc attaches to labwc and listens on all addresses, port 5900, so `/websockify` and outside VNC clients work unchanged. `vncd` passes `--disable-resizing`, so VNC clients cannot change the screen size. labwc's headless output starts at 1280x720, so `vncd` sets the configured size with `wlr-randr` before it reports the desktop healthy.
 
 wayvnc does not offer VncAuth. When `VNC_PASSWORD` is set, `vncd` writes a wayvnc config with `enable_auth=true`, the desktop user's name, that password and `relax_encryption=true`. wayvnc then offers RSA-AES (types 5 and 129) and Apple Remote Desktop (type 30); without `relax_encryption` it offers only RSA-AES, which noVNC does not support (noVNC 1.7 supports type 6, RA2ne, not 5 or 129). noVNC picks Apple Remote Desktop and asks for user name and password; TigerVNC and other native clients pick RSA-AES. wayvnc generates its RSA key itself, so no key file is needed.
 
@@ -81,8 +83,8 @@ The `Agent` trait gets a Wayland implementation next to `xagent.rs`:
 
 ### Text from the browser's input method
 `/api/type` receives text the user composed with the host's input method. It takes one of two paths:
-- Input method: if labwc offers `zwp_input_method_manager_v2` (labwc 0.8 and later, so debian:13 and ubuntu:26.04) and the focused program has text input enabled, `vncd` sends the text with `commit_string`. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
-- Virtual keyboard: otherwise, and always on ubuntu:24.04, the text goes through the same virtual keyboard as the agent's `type` action. `vncd` uploads a keymap with the needed keysyms, presses the keys and keeps the keymap until the next call. Xwayland programs always take this path.
+- Input method: if the focused program has text input enabled, `vncd` sends the text with `commit_string`. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
+- Virtual keyboard: otherwise the text goes through the same virtual keyboard as the agent's `type` action. `vncd` uploads a keymap with the needed keysyms, presses the keys and keeps the keymap until the next call. Xwayland programs always take this path.
 
 `vncd` chooses the keycodes of the generated keymap itself and leaves out keycodes that programs treat as special keys. Chromium, on Wayland and on Xwayland alike, drops a CJK character whose keycode is evdev 1 (`KEY_ESC`), which is the first keycode `wtype` assigns; a Latin letter on that keycode is typed.
 
@@ -93,7 +95,7 @@ data-control replaces XFIXES and selections. Text from the desktop is read as `t
 
 ## Risks / Trade-offs
 
-- [labwc 0.7.1 on ubuntu:24.04] It has every protocol this design binds except input-method-v2 → `/api/type` uses the virtual keyboard there.
+- [One base] Users who want the Wayland flavor on Debian or an older Ubuntu cannot get it → the X11 flavors stay available there; another base can be added once its labwc has the input method protocol.
 - [wayvnc authentication] Users of `VNC_PASSWORD` must type a user name. Apple Remote Desktop security is weak (128-bit Diffie-Hellman, AES-128-ECB), about as weak as the VncAuth the X11 flavors use → the README keeps telling users to put HTTPS in front and not to expose port 5900.
 - [CPU cost] Software H.264 at 1920x1080 and 30 fps takes about one core → the encoder runs only while someone watches, and damage-based capture skips idle frames.
 - [UDP not reachable] Corporate networks often block UDP → the client falls back to the VNC picture after 5 seconds; TURN is a non-goal for now.

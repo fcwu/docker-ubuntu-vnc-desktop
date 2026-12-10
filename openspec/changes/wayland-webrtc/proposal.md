@@ -6,7 +6,7 @@ Both problems sit on one pipeline. Under Wayland the screen comes from the compo
 
 ## What Changes
 
-- New flavor `FLAVOR=labwc`: the labwc compositor on the wlroots headless backend, waybar as the panel, foot as the terminal, Chromium running natively on Wayland, Xwayland for X11 programs. The `xfce4` and `gnome` flavors stay as they are.
+- New flavor `FLAVOR=labwc` on Ubuntu 26.04: the labwc compositor on the wlroots headless backend, waybar as the panel, foot as the terminal, Chromium running natively on Wayland, Xwayland for X11 programs. The `xfce4` and `gnome` flavors stay as they are.
 - WayVNC replaces Xvnc as the VNC server on port 5900 in this flavor, so noVNC, `/websockify` and every VNC client keep working.
 - WebRTC streaming built into `vncd`: the screen is captured with wlr-screencopy, encoded to H.264 by ffmpeg, and sent with Opus sound from PipeWire over WebRTC. All peers share one UDP port (`WEBRTC_PORT`). The web client shows the WebRTC video over the noVNC canvas, as video mode does, and keyboard and mouse still go through VNC. When no WebRTC connection comes up, the client keeps the VNC picture.
 - PipeWire, WirePlumber and pipewire-pulse run in the container as supervised programs; applications play sound to a null sink that WebRTC streams. No kernel module and no `/dev/snd` is needed.
@@ -15,7 +15,7 @@ Both problems sit on one pipeline. Under Wayland the screen comes from the compo
   - live resize, the fit button and `RESOLUTION` through wlr-output-management;
   - the agent API through wlr-screencopy, the virtual pointer and virtual keyboard protocols, and wlr-foreign-toplevel for the window list;
   - typing with the browser's input method through `/api/type`.
-- New tags `<release>-<base>-labwc` for ubuntu:24.04, ubuntu:26.04 and debian:13 on amd64 and arm64.
+- New tag `<release>-ubuntu-26.04-labwc` on amd64 and arm64. Building `FLAVOR=labwc` on another base fails with a message.
 
 ## Capabilities
 

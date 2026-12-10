@@ -1,0 +1,33 @@
+* {
+  font-family: sans-serif;
+  font-size: 13px;
+  min-height: 0;
+}
+
+window#waybar {
+  background: #1f2329;
+  color: #e5e9f0;
+}
+
+#custom-terminal,
+#custom-browser,
+#taskbar button,
+#pulseaudio,
+#clock {
+  padding: 0 10px;
+  color: #e5e9f0;
+}
+
+#custom-terminal:hover,
+#custom-browser:hover,
+#taskbar button:hover {
+  background: #3b4252;
+}
+
+#taskbar button {
+  border-radius: 0;
+}
+
+#taskbar button.active {
+  background: #434c5e;
+}

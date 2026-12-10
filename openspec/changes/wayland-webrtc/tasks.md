@@ -9,13 +9,13 @@
 
 ## 2. Image
 
-- [ ] 2.1 `FLAVOR=labwc` in `install-packages.sh` and the Dockerfile: packages, labwc `rc.xml`, `menu.xml` and `autostart`, waybar config, Chromium Wayland flag, PipeWire drop-in; verify the build on all three bases and the error message for an unknown flavor
-- [ ] 2.2 `VNCD_DESKTOP=labwc` selects the Wayland process set; verify unit tests for the process list and order
+- [x] 2.1 `FLAVOR=labwc` in `install-packages.sh` and the Dockerfile: packages, labwc `rc.xml`, `menu.xml` and `autostart`, waybar config, Chromium Wayland flag, PipeWire drop-in; verify the build on ubuntu:26.04, the error message on debian:13 and ubuntu:24.04, and the error message for an unknown flavor
+- [x] 2.2 `VNCD_DESKTOP=labwc` selects the Wayland process set; verify unit tests for the process list and order
 
 ## 3. Runtime
 
 - [ ] 3.1 Wayland process set in the supervisor: session D-Bus, PipeWire group, labwc, wayvnc after the Wayland socket; `XDG_RUNTIME_DIR` owned by the desktop user; verify killing labwc restarts labwc and wayvnc
-- [ ] 3.2 wayvnc config from `VNC_PASSWORD` (user name, password, `relax_encryption`), `--disable-resizing` on wayvnc 0.9, initial size through `wlr-randr`; `XVNC_ARGS` warning; verify noVNC connects with and without a password and TigerVNC viewer connects with RSA-AES
+- [ ] 3.2 wayvnc config from `VNC_PASSWORD` (user name, password, `relax_encryption`), `--disable-resizing`, initial size through `wlr-randr`; `XVNC_ARGS` warning; verify noVNC connects with and without a password and TigerVNC viewer connects with RSA-AES
 - [ ] 3.3 Wayland client thread in `vncd`: connect, bind the protocols, reconnect after labwc restarts; verify against a running labwc
 - [ ] 3.4 Resize through `wlr-randr` behind the same interface as `xrandr.rs`, with fallback restart; verify `/api/reset?w=1600&h=900` then `900x600` keeps an open terminal
 - [ ] 3.5 Clipboard through data-control behind the interface of `xclip.rs`; verify desktop → `/api/clipboard` and browser → `wl-paste` and `wl-paste --primary` with `複製 copy`
@@ -36,7 +36,7 @@
 
 ## 6. CI, docs and checks
 
-- [ ] 6.1 CI matrix: `labwc` on three bases and two architectures, smoke test that waits for labwc and wayvnc and checks `/api/state`; publish `<distro>-<version>-labwc`
+- [ ] 6.1 CI matrix: `labwc` on ubuntu:26.04 and two architectures, smoke test that waits for labwc and wayvnc and checks `/api/state`; publish `ubuntu-26.04-labwc`
 - [ ] 6.2 README: Wayland flavor, UDP port, `WEBRTC_HOST` behind proxies, VNC user name prompt, window geometry limit; ARCHITECTURE: Wayland process set and WebRTC path
 - [ ] 6.3 `make test` and `make lint` pass in `rust:1-alpine`; `openspec validate wayland-webrtc` passes
 - [ ] 6.4 Verify in the built image (ubuntu:26.04, arm64 and amd64): WebRTC picture and sound in Chromium, delay of a window move under 300 ms, fallback with the UDP port unpublished, resize, clipboard both ways, agent API and MCP; screenshots for the README

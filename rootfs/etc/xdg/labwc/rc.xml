@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!-- labwc defaults of docker-ubuntu-vnc-desktop. Users override them in
+     ~/.config/labwc/rc.xml. -->
+<labwc_config>
+  <theme>
+    <cornerRadius>4</cornerRadius>
+    <font place="">
+      <name>sans</name>
+      <size>10</size>
+    </font>
+  </theme>
+  <!-- One workspace, as in the other flavors (#283). -->
+  <desktops number="1" />
+  <keyboard>
+    <default />
+    <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+  </keyboard>
+  <mouse>
+    <default />
+  </mouse>
+</labwc_config>

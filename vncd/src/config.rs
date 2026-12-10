@@ -67,6 +67,8 @@ pub enum Desktop {
     Xfce4,
     /// GNOME Shell on X11 (Ubuntu session on Ubuntu).
     Gnome,
+    /// labwc on the wlroots headless backend, served by wayvnc.
+    Labwc,
 }
 
 impl Desktop {
@@ -74,8 +76,14 @@ impl Desktop {
         match s.trim().to_ascii_lowercase().as_str() {
             "xfce" | "xfce4" => Ok(Self::Xfce4),
             "gnome" => Ok(Self::Gnome),
-            other => bail!("unknown desktop {other:?}, expected xfce4 or gnome"),
+            "labwc" => Ok(Self::Labwc),
+            other => bail!("unknown desktop {other:?}, expected xfce4, gnome or labwc"),
         }
+    }
+
+    /// The desktop runs on a Wayland compositor instead of Xvnc.
+    pub fn is_wayland(self) -> bool {
+        self == Self::Labwc
     }
 }
 
@@ -292,6 +300,20 @@ mod tests {
         assert_eq!(c.removed_x11vnc_warning(), None);
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
         assert!(!c.agent_api);
+    }
+
+    #[test]
+    fn desktops() {
+        assert_eq!(Desktop::parse("xfce4").unwrap(), Desktop::Xfce4);
+        assert_eq!(Desktop::parse("GNOME").unwrap(), Desktop::Gnome);
+        assert_eq!(Desktop::parse("labwc").unwrap(), Desktop::Labwc);
+        assert!(Desktop::Labwc.is_wayland());
+        assert!(!Desktop::Xfce4.is_wayland() && !Desktop::Gnome.is_wayland());
+        let e = Desktop::parse("lxde").unwrap_err().to_string();
+        assert!(
+            e.contains("xfce4") && e.contains("gnome") && e.contains("labwc"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Right-click menu on the desktop. -->
+<openbox_menu>
+  <menu id="root-menu" label="">
+    <item label="Terminal">
+      <action name="Execute" command="foot" />
+    </item>
+    <item label="Web Browser">
+      <action name="Execute" command="chromium" />
+    </item>
+    <separator />
+    <item label="Reconfigure">
+      <action name="Reconfigure" />
+    </item>
+  </menu>
+</openbox_menu>

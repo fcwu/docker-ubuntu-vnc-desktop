@@ -127,7 +127,9 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
     });
     let state = AppState::new(cfg.clone(), desktop);
     state::spawn_health_monitor(state.clone());
-    xclip::spawn(state.clipboard.clone());
+    if !cfg.desktop.is_wayland() {
+        xclip::spawn(state.clipboard.clone());
+    }
 
     start_listeners(&cfg, state.clone()).await?;
     sup.start_all().await;

@@ -109,6 +109,7 @@ pub fn xvnc(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Prog
 pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
     match cfg.desktop {
         Desktop::Gnome => gnome(cfg, Path::new(UBUNTU_XSESSION).exists()),
+        Desktop::Labwc => labwc(cfg),
         Desktop::Xfce4 => {
             vec![
                 ProgramSpec::new("xfce4", strings(&["/usr/bin/startxfce4"]), 15)
@@ -166,8 +167,97 @@ fn gnome(cfg: &Config, ubuntu_session: bool) -> Vec<ProgramSpec> {
     vec![bus, session]
 }
 
-/// The X group in start order: Xvnc, then the desktop session.
+/// Name of labwc's Wayland socket in the runtime directory.
+pub const WAYLAND_DISPLAY: &str = "wayland-0";
+
+/// The session bus of the desktop user, in its runtime directory.
+pub fn session_bus_socket(cfg: &Config) -> PathBuf {
+    cfg.runtime_dir().join("bus")
+}
+
+/// Wayland socket that labwc creates.
+pub fn wayland_socket(cfg: &Config) -> PathBuf {
+    cfg.runtime_dir().join(WAYLAND_DISPLAY)
+}
+
+/// A program of the Wayland desktop: runs as the desktop user with the session
+/// bus, and without the X display `:1` that Xvnc would provide. labwc sets
+/// `DISPLAY` for its children once Xwayland is up.
+fn wayland_program(cfg: &Config, name: &str, argv: &[&str], priority: i32) -> ProgramSpec {
+    let mut p = ProgramSpec::new(name, strings(argv), priority).for_desktop_user(cfg);
+    p.env.retain(|(k, _)| k != "DISPLAY");
+    p.env.push((
+        "DBUS_SESSION_BUS_ADDRESS".into(),
+        format!("unix:path={}", session_bus_socket(cfg).display()),
+    ));
+    p.x_group = false;
+    p
+}
+
+/// labwc on the wlroots headless backend with the pixman renderer, so it needs
+/// neither a GPU nor input devices, plus what a session needs without systemd:
+/// a session bus, PipeWire with its session manager and PulseAudio server, and
+/// wayvnc on the VNC port once labwc's socket exists. `/api/reset` restarts
+/// only labwc and wayvnc.
+fn labwc(cfg: &Config) -> Vec<ProgramSpec> {
+    let rt = cfg.runtime_dir();
+    let bus_socket = session_bus_socket(cfg);
+    let bus_address = format!("--address=unix:path={}", bus_socket.display());
+    let mut bus = wayland_program(
+        cfg,
+        "dbus-session",
+        &[
+            "/usr/bin/dbus-daemon",
+            "--session",
+            &bus_address,
+            "--nofork",
+            "--nopidfile",
+        ],
+        12,
+    );
+    bus.ready_path = Some(bus_socket.clone());
+    bus.cleanup = vec![bus_socket];
+
+    let mut pipewire = wayland_program(cfg, "pipewire", &["/usr/bin/pipewire"], 13);
+    pipewire.ready_path = Some(rt.join("pipewire-0"));
+    let wireplumber = wayland_program(cfg, "wireplumber", &["/usr/bin/wireplumber"], 14);
+    let pulse = wayland_program(cfg, "pipewire-pulse", &["/usr/bin/pipewire-pulse"], 14);
+
+    let mut labwc = wayland_program(cfg, "labwc", &["/usr/bin/labwc"], 15);
+    labwc.env.extend(
+        [
+            ("WLR_BACKENDS", "headless"),
+            ("WLR_RENDERER", "pixman"),
+            ("WLR_LIBINPUT_NO_DEVICES", "1"),
+            ("WLR_HEADLESS_OUTPUTS", "1"),
+            ("XDG_SESSION_TYPE", "wayland"),
+            ("XDG_CURRENT_DESKTOP", "labwc:wlroots"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    labwc.ready_path = Some(wayland_socket(cfg));
+    labwc.cleanup = vec![
+        wayland_socket(cfg),
+        rt.join(format!("{WAYLAND_DISPLAY}.lock")),
+    ];
+    labwc.x_group = true;
+
+    let port = VNC_PORT.to_string();
+    let mut wayvnc = wayland_program(cfg, "wayvnc", &["/usr/bin/wayvnc", "0.0.0.0", &port], 16);
+    wayvnc
+        .env
+        .push(("WAYLAND_DISPLAY".into(), WAYLAND_DISPLAY.into()));
+    wayvnc.x_group = true;
+
+    vec![bus, pipewire, wireplumber, pulse, labwc, wayvnc]
+}
+
+/// The display group in start order: Xvnc, then the desktop session; for a
+/// Wayland desktop, the session alone, which brings its own VNC server.
 pub fn x_group(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Vec<ProgramSpec> {
+    if cfg.desktop.is_wayland() {
+        return desktop(cfg);
+    }
     let mut v = vec![xvnc(cfg, res, password_file)];
     v.extend(desktop(cfg));
     v
@@ -278,6 +368,116 @@ mod tests {
             g[1].env
                 .contains(&("XDG_CURRENT_DESKTOP".into(), "GNOME".into()))
         );
+    }
+
+    fn env<'a>(p: &'a ProgramSpec, k: &str) -> Option<&'a str> {
+        p.env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn labwc_group_order() {
+        let c = cfg(&[("VNCD_DESKTOP", "labwc"), ("USER", "doro")]);
+        let g = x_group(
+            &c,
+            Resolution {
+                width: 1024,
+                height: 768,
+            },
+            None,
+        );
+        assert_eq!(
+            names(&g),
+            [
+                "dbus-session",
+                "pipewire",
+                "wireplumber",
+                "pipewire-pulse",
+                "labwc",
+                "wayvnc"
+            ]
+        );
+        // start order: bus, PipeWire, its session manager and pulse server, compositor, VNC
+        let prio = |n: &str| g.iter().find(|p| p.name == n).unwrap().priority;
+        assert!(prio("dbus-session") < prio("pipewire"));
+        assert!(prio("pipewire") < prio("wireplumber"));
+        assert_eq!(prio("wireplumber"), prio("pipewire-pulse"));
+        assert!(prio("pipewire-pulse") < prio("labwc"));
+        assert!(prio("labwc") < prio("wayvnc"));
+
+        let rt = "/tmp/runtime-doro";
+        let get = |n: &str| g.iter().find(|p| p.name == n).unwrap();
+        assert_eq!(
+            get("dbus-session").ready_path.as_deref(),
+            Some(Path::new("/tmp/runtime-doro/bus"))
+        );
+        assert_eq!(
+            get("pipewire").ready_path.as_deref(),
+            Some(Path::new("/tmp/runtime-doro/pipewire-0"))
+        );
+        assert_eq!(
+            get("labwc").ready_path.as_deref(),
+            Some(Path::new("/tmp/runtime-doro/wayland-0"))
+        );
+        assert!(
+            get("labwc")
+                .cleanup
+                .contains(&PathBuf::from("/tmp/runtime-doro/wayland-0.lock"))
+        );
+        for p in &g {
+            assert_eq!(
+                p.user.as_deref(),
+                Some("doro"),
+                "{} runs as the user",
+                p.name
+            );
+            assert_eq!(env(p, "XDG_RUNTIME_DIR"), Some(rt));
+            assert_eq!(
+                env(p, "DBUS_SESSION_BUS_ADDRESS"),
+                Some("unix:path=/tmp/runtime-doro/bus")
+            );
+            assert_eq!(env(p, "DISPLAY"), None, "{} must not point at :1", p.name);
+        }
+        // /api/reset restarts only the compositor and the VNC server
+        let restarted: Vec<&str> = g
+            .iter()
+            .filter(|p| p.x_group)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(restarted, ["labwc", "wayvnc"]);
+    }
+
+    #[test]
+    fn labwc_headless() {
+        let c = cfg(&[("VNCD_DESKTOP", "labwc")]);
+        let g = x_group(
+            &c,
+            Resolution {
+                width: 1024,
+                height: 768,
+            },
+            None,
+        );
+        let labwc = g.iter().find(|p| p.name == "labwc").unwrap();
+        assert_eq!(labwc.argv, ["/usr/bin/labwc"]);
+        assert_eq!(env(labwc, "WLR_BACKENDS"), Some("headless"));
+        assert_eq!(env(labwc, "WLR_RENDERER"), Some("pixman"));
+        assert_eq!(env(labwc, "WLR_LIBINPUT_NO_DEVICES"), Some("1"));
+        assert_eq!(env(labwc, "WLR_HEADLESS_OUTPUTS"), Some("1"));
+        assert_eq!(env(labwc, "XDG_SESSION_TYPE"), Some("wayland"));
+        assert_eq!(env(labwc, "XDG_CURRENT_DESKTOP"), Some("labwc:wlroots"));
+        assert_eq!(
+            env(labwc, "WAYLAND_DISPLAY"),
+            None,
+            "labwc picks its own socket"
+        );
+        let wayvnc = g.iter().find(|p| p.name == "wayvnc").unwrap();
+        assert_eq!(wayvnc.argv, ["/usr/bin/wayvnc", "0.0.0.0", "5900"]);
+        assert_eq!(env(wayvnc, "WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(labwc.user, None, "root desktop runs without privilege drop");
     }
 
     #[test]

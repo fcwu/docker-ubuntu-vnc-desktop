@@ -1,0 +1,34 @@
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 30,
+  "modules-left": ["custom/terminal", "custom/browser", "wlr/taskbar"],
+  "modules-right": ["pulseaudio", "clock"],
+  "custom/terminal": {
+    "exec": "echo Terminal",
+    "interval": "once",
+    "on-click": "foot",
+    "tooltip": false
+  },
+  "custom/browser": {
+    "exec": "echo Chromium",
+    "interval": "once",
+    "on-click": "chromium",
+    "tooltip": false
+  },
+  "wlr/taskbar": {
+    "format": "{title:.30}",
+    "on-click": "activate",
+    "on-click-middle": "close",
+    "tooltip-format": "{title}"
+  },
+  "pulseaudio": {
+    "format": "Vol {volume}%",
+    "format-muted": "Muted",
+    "on-click": "pactl set-sink-mute @DEFAULT_SINK@ toggle"
+  },
+  "clock": {
+    "format": "{:%H:%M}",
+    "tooltip-format": "{:%Y-%m-%d}"
+  }
+}

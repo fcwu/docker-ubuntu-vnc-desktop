@@ -165,6 +165,10 @@ curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf \
   'http://127.0.0.1:6080/api/upload?name=report.pdf'
 ```
 
+## Typing Chinese, Japanese and Korean
+
+Type with your own computer's input method: switch to Cangjie, Zhuyin, Pinyin or any other input source and type in the VNC view as usual. The composition and the candidate window appear next to the mouse pointer, and the chosen text is typed into the focused desktop window. The desktop needs no input method of its own. This works in the bundled web client on computers with a keyboard; other VNC clients send keys as before.
+
 ## Sound (Preview version and Linux only)
 
 It only works in Linux. 

@@ -16,7 +16,7 @@ use tracing::{info, warn};
 use crate::config::{Config, Desktop, VNC_PORT};
 use crate::programs::VNC_PASSWORD_FILE;
 
-const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", ".asoundrc"];
+const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", ".asoundrc", "Desktop"];
 
 /// Prepare users and files. Returns the VNC password file when one was
 /// written.

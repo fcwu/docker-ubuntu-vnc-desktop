@@ -2,13 +2,13 @@
 
 Each spike runs in an `ubuntu:26.04` container with GNOME Shell started as in design.md, and records its result in design.md before the tasks that depend on it start.
 
-- [ ] 1.1 List the `gsd-*` daemons the desktop needs: start GNOME Shell with none, then add them until Xwayland programs get the Yaru theme and fonts, the keyboard layout and media keys work, and the log shows no missing-service errors; record the list in design.md
-- [ ] 1.2 Read the ScreenCast stream of the virtual monitor with a prototype `vncd-capture` against libpipewire and with `gst-launch-1.0 pipewiresrc`; record frame rate at 1280x800, CPU use, whether damage rectangles and the embedded cursor arrive, and choose one in design.md
-- [ ] 1.3 Resize the running virtual monitor from 1024x768 to 1600x900 by stream renegotiation and by `ApplyMonitorsConfig`; record which keeps a terminal window and the dock, or that neither does, and update the GNOME resize scenario in the spec if live resize is not possible
-- [ ] 1.4 Type `中文輸入` into gnome-terminal, Text Editor and Chromium with `NotifyKeyboardKeysym` and Unicode keysyms, and with a prototype extension that commits through the shell's input method; record which programs show the text with each and choose the `/api/type` path
-- [ ] 1.5 Call `org.gnome.Shell.Introspect.GetWindows` as a plain session bus client; record which setting allows it, or decide on the extension
-- [ ] 1.6 Record Xwayland's display name when GNOME Shell starts it on demand, and how `vncd` learns it for extra programs
-- [ ] 1.7 Measure idle memory with all packages, then with localsearch, evolution-data-server and goa-daemon removed or not activatable; record both and check the dock, desktop icons and Files still work
+- [x] 1.1 List the `gsd-*` daemons the desktop needs: start GNOME Shell with none, then add them until Xwayland programs get the Yaru theme and fonts, the keyboard layout and media keys work, and the log shows no missing-service errors; record the list in design.md
+- [x] 1.2 Read the ScreenCast stream of the virtual monitor with a prototype `vncd-capture` against libpipewire and with `gst-launch-1.0 pipewiresrc`; record frame rate at 1280x800, CPU use, whether damage rectangles and the embedded cursor arrive, and choose one in design.md
+- [x] 1.3 Resize the running virtual monitor from 1024x768 to 1600x900 by stream renegotiation and by `ApplyMonitorsConfig`; record which keeps a terminal window and the dock, or that neither does, and update the GNOME resize scenario in the spec if live resize is not possible
+- [x] 1.4 Type `中文輸入` into gnome-terminal, Text Editor and Chromium with `NotifyKeyboardKeysym` and Unicode keysyms, and with a prototype extension that commits through the shell's input method; record which programs show the text with each and choose the `/api/type` path
+- [x] 1.5 Call `org.gnome.Shell.Introspect.GetWindows` as a plain session bus client; record which setting allows it, or decide on the extension
+- [x] 1.6 Record Xwayland's display name when GNOME Shell starts it on demand, and how `vncd` learns it for extra programs
+- [x] 1.7 Measure idle memory with all packages, then with localsearch, evolution-data-server and goa-daemon removed or not activatable; record both and check the dock, desktop icons and Files still work
 
 ## 2. Image
 
@@ -16,8 +16,8 @@ Each spike runs in an `ubuntu:26.04` container with GNOME Shell started as in de
 - [ ] 2.2 Fail `FLAVOR=gnome` on bases other than `ubuntu:24.04`, `ubuntu:26.04` and `debian:13` with a message naming them; verify with `BASE_IMAGE=ubuntu:22.04`
 - [ ] 2.3 Add the gschema overrides for one workspace, dock favorites, lock screen and idle blank off on Wayland; verify with `gsettings get` as the desktop user
 - [ ] 2.4 Drop or deactivate the background services chosen in 1.7; verify idle memory against the number recorded there
-- [ ] 2.5 Build the capture path chosen in 1.2 into the image (a glibc build stage for `vncd-capture`, or the GStreamer packages); verify the image builds for amd64 and arm64
-- [ ] 2.6 Ship the GNOME Shell extension if 1.4 or 1.5 chose it, enabled by default; verify `gnome-extensions list --enabled` shows it
+- [ ] 2.5 Install `gstreamer1.0-tools` and `gstreamer1.0-pipewire` for the capture path from 1.2; verify the image builds for amd64 and arm64 and `gst-inspect-1.0 pipewiresrc` finds the element
+- [ ] 2.6 Ship the `vncd@fcwu.github.io` extension with `CommitText` and `GetWindows`, enabled by default; verify `gnome-extensions list --enabled` shows it
 - [ ] 2.7 Record `VNCD_DESKTOP=gnome-wayland` for this branch and install the D-Bus policy that lets root own `org.freedesktop.login1`
 
 ## 3. Process set
@@ -30,14 +30,14 @@ Each spike runs in an `ubuntu:26.04` container with GNOME Shell started as in de
 ## 4. Mutter session
 
 - [ ] 4.1 Open a RemoteDesktop session with a linked ScreenCast session of the virtual monitor over `zbus`, check `Version` is at least 4, and reopen both when GNOME Shell restarts; verify by killing `gnome-shell` and seeing the stream come back in the log
-- [ ] 4.2 Read frames with the path from 1.2 into a ring that keeps the latest frame and its damage; verify a unit test of the ring and a frame count while a window moves
+- [ ] 4.2 Read frames from `gst-launch-1.0 pipewiresrc` into a source that keeps the latest frame and the tiles that changed; restart the pipeline with new caps to resize; verify a unit test of the tile compare and a frame count while a window moves
 - [ ] 4.3 Pass keysyms, absolute pointer motion, buttons and scroll to RemoteDesktop; verify typing and clicking in a terminal through a test client
 - [ ] 4.4 Sync the clipboard through RemoteDesktop with `/api/clipboard`; verify both clipboard scenarios for GNOME in the spec
 
 ## 5. VNC server
 
 - [ ] 5.1 Serve RFB 3.8 handshake, security None and VNC authentication, ServerInit and SetEncodings; verify with unit tests against recorded client bytes, including a wrong password
-- [ ] 5.2 Send Raw and ZRLE updates for damaged 64x64 tiles; verify with a unit test that decodes ZRLE back to the frame, and that an idle screen sends no data for 10 seconds
+- [ ] 5.2 Send Raw and ZRLE updates for changed 64x64 tiles; verify with a unit test that decodes ZRLE back to the frame, and that an idle screen sends no data for 10 seconds
 - [ ] 5.3 Announce size changes with DesktopSize and ExtendedDesktopSize, refuse client SetDesktopSize; verify with a test client and a resize
 - [ ] 5.4 Map key, pointer and cut text messages, plus Extended Clipboard, to the Mutter session; verify noVNC typing, a window drag in TigerVNC `vncviewer`, and UTF-8 clipboard in noVNC
 - [ ] 5.5 Accept several clients at once; verify two noVNC tabs and one `vncviewer` see the same desktop

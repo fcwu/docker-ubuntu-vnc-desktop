@@ -23,50 +23,62 @@ The spike on 2026-12-10 ran GNOME Shell 50.1 from the `ubuntu:26.04` archive as 
 `FLAVOR=gnome` stays one name. `install-packages.sh` takes the Wayland branch on Ubuntu 26.04 and later, and records `VNCD_DESKTOP=gnome-wayland` in the image; `Desktop::GnomeWayland` in `vncd` is a Wayland desktop. The tag stays `<release>-ubuntu-26.04-gnome`, which users would guess.
 
 ### GNOME Shell without gnome-session
-GNOME 50's gnome-session starts the shell through systemd user units, which the container does not have. `vncd` starts `gnome-shell --headless --wayland` directly as the desktop user, with `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=ubuntu:GNOME` and `GNOME_SHELL_SESSION_MODE=ubuntu`, inside the session bus it already runs for PipeWire. The settings daemons the desktop needs (at least `gsd-xsettings` for Xwayland programs, `gsd-keyboard` and `gsd-media-keys`) run as supervised programs; the spike task settles the list. Alternative: run gnome-session with a fake systemd user manager. Rejected: much more surface to fake than logind.
+GNOME 50's gnome-session starts the shell through systemd user units, which the container does not have. `vncd` starts `gnome-shell --headless --wayland` directly as the desktop user, with `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=ubuntu:GNOME` and `GNOME_SHELL_SESSION_MODE=ubuntu`, inside the session bus it already runs for PipeWire. The settings daemons `gsd-xsettings`, `gsd-keyboard`, `gsd-media-keys`, `gsd-a11y-settings`, `gsd-sound` and `gsd-housekeeping` run as supervised programs. `gsd-xsettings` needs `DISPLAY` and `XAUTHORITY` of the shell's Xwayland and is started once Xwayland is up. Every daemon logs once that `org.gnome.SessionManager` is missing and then works. Alternative: run gnome-session with a fake systemd user manager. Rejected: much more surface to fake than logind.
 
 ### logind stand-in in `vncd`
 `vncd` owns `org.freedesktop.login1` on the system bus with `zbus` (pure Rust, tokio). It answers capability queries with `na`, `Inhibit` with the read end of a pipe it keeps open, and session and user lookups with one session object for the desktop user. A D-Bus policy file under `/etc/dbus-1/system.d/` lets root own the name. Alternative: a Python script. Rejected: the image has no Python and must not gain it.
 
-### Screen from Mutter's ScreenCast through a capture helper
-`vncd` opens a RemoteDesktop session and a ScreenCast session tied to it over `zbus`, and records the virtual monitor. The PipeWire stream is read by `vncd-capture`, a small helper built in a glibc stage on the same base image against libpipewire. It negotiates BGRx in shared memory with cursor drawn into the picture, and writes each frame with its damage rectangles into a shared-memory ring that `vncd` maps, with a short message per frame on a Unix socket. Renegotiation for a new size happens in the helper without restarting it.
+### Screen from Mutter's ScreenCast through GStreamer
+`vncd` opens a RemoteDesktop session and a ScreenCast session tied to it over `zbus` and records a virtual monitor (`RecordVirtual` with `cursor-mode` embedded and `is-platform` true). It reads the PipeWire node with `gst-launch-1.0 -q pipewiresrc target-object=<node> always-copy=true ! video/x-raw,format=BGRx,width=W,height=H ! fdsink fd=1` as a child process, so every `W*H*4` bytes on the pipe are one frame. The caps set the size of the virtual monitor: a new size is a new `gst-launch-1.0` with new caps on the same node. `vncd` finds changed areas itself by comparing 64x64 tiles with the previous frame.
 
-Alternative: `gst-launch-1.0 pipewiresrc` writing raw frames to a pipe. It needs no new code but loses damage rectangles and cannot follow a size change without restarting the stream; it stays the fallback if the helper fails the spike. Alternative: the PipeWire protocol in Rust. Rejected: large and unmaintained upstream.
+The virtual monitor takes pointer events only while a consumer reads the stream, so the capture runs for as long as the session does, with or without viewers. WirePlumber must run, or the stream stays paused.
+
+Alternative: `vncd-capture`, a helper in a glibc build stage against libpipewire that passes Mutter's damage rectangles. Rejected after the spike: the GStreamer pipeline already delivers the frame rate the encoder uses, and a tile compare of a 1280x800 frame is a few milliseconds. Alternative: the PipeWire protocol in Rust. Rejected: large and unmaintained upstream.
 
 ### One frame source for VNC, WebRTC and screenshots
-`webrtc/capture.rs` grows a source abstraction with two implementations: wlr-screencopy for labwc and the helper's ring for GNOME. The ring keeps the latest frame, so the VNC server, the WebRTC encoder and `/api/screenshot` read it without each opening their own stream.
+`webrtc/capture.rs` grows a source abstraction with two implementations: wlr-screencopy for labwc and the GStreamer pipe for GNOME. The GNOME source keeps the latest frame, so the VNC server, the WebRTC encoder and `/api/screenshot` read it without each opening their own stream.
 
 ### VNC server in `vncd`
-A new `rfb` module serves RFB 3.8 on port 5900: security None or VNC authentication (the `des` crate is already a dependency), encodings Raw and ZRLE (zlib from `flate2` with the pure-Rust backend), and the DesktopSize, ExtendedDesktopSize and Extended Clipboard pseudo-encodings. It answers update requests from the damage the helper reports, split into 64x64 tiles, so an idle screen sends nothing. Key events go to `NotifyKeyboardKeysym`, pointer events to `NotifyPointerMotionAbsolute`, `NotifyPointerButton` and `NotifyPointerAxisDiscrete`. `/websockify` keeps bridging to 127.0.0.1:5900. Alternative: build gnome-remote-desktop with its VNC backend. Rejected: a source build of a GNOME component tied to Mutter's version, in an image that otherwise uses archive packages.
+A new `rfb` module serves RFB 3.8 on port 5900: security None or VNC authentication (the `des` crate is already a dependency), encodings Raw and ZRLE (zlib from `flate2` with the pure-Rust backend), and the DesktopSize, ExtendedDesktopSize and Extended Clipboard pseudo-encodings. It answers update requests with the tiles that changed since the client's last update, so an idle screen sends nothing. Key events go to `NotifyKeyboardKeysym`, pointer events to `NotifyPointerMotionAbsolute`, `NotifyPointerButton` and `NotifyPointerAxisDiscrete`. `/websockify` keeps bridging to 127.0.0.1:5900. Alternative: build gnome-remote-desktop with its VNC backend. Rejected: a source build of a GNOME component tied to Mutter's version, in an image that otherwise uses archive packages.
 
-### Text for `/api/type`
-Two candidates, decided by the spike:
-1. `NotifyKeyboardKeysym` with Unicode keysyms. Works only if Mutter finds or reserves a keycode for a keysym outside the current layout.
-2. A GNOME Shell extension shipped in the image that exposes `CommitText(s)` on the session bus and passes the text to the shell's input method, which commits it through text-input-v3 to the focused program. Programs without text input get candidate 1 or the keysyms of the layout.
+### GNOME Shell extension `vncd@fcwu.github.io`
+The image ships one extension, enabled by default and pinned to the shell version in `metadata.json`. It owns `io.github.fcwu.Vncd` on the session bus with two methods:
+- `CommitText(s)` passes the text to `Main.inputMethod.commit`, which sends it through text-input-v3 to the focused program.
+- `GetWindows()` returns title, app ID, focus and frame rectangle of each normal window.
 
-The same extension is the place for the window list if Introspect is closed (below).
+`/api/type` sends characters the keyboard layout has as keysyms through `NotifyKeyboardKeysym`, and every run of other characters through `CommitText`. Unicode keysyms through RemoteDesktop do not work: Mutter logs `No keycode found for keyval` and drops them.
 
-### Window list
-`org.gnome.Shell.Introspect.GetWindows` returns title, app ID, focus and frame rectangle. GNOME Shell limits it to allowed callers. The spike checks the setting that opens it; if none fits, the extension from the previous decision exposes the same data.
+`org.gnome.Shell.Introspect.GetWindows` stays closed: GNOME Shell 50 allows it only to callers that own the GTK or GNOME portal backend's bus name, or in unsafe mode, and has no setting for it.
 
 ### Screen size
-Resizing changes the virtual monitor. The spike tries, in order: renegotiating the ScreenCast stream to the new size (what gnome-remote-desktop does for RDP resize), and `org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig` on the virtual monitor. If neither keeps windows, the runtime restarts the display group as the existing requirement allows, and the spec scenario for live resize on GNOME is dropped before implementation.
+Resizing restarts the capture pipeline with the new size in its caps. The virtual monitor follows within a frame, and open windows and the dock stay.
 
 ### Trimmed session
-Lock screen and idle blank are off through a gschema override (`org.gnome.desktop.screensaver lock-enabled`, `org.gnome.desktop.session idle-delay`, `org.gnome.desktop.lockdown disable-lock-screen`). Background services that a container does not need, such as localsearch, evolution-data-server and goa-daemon, are left out of the install or have their D-Bus activation files removed. The README states the idle memory measured afterwards.
+Lock screen and idle blank are off through a gschema override (`org.gnome.desktop.screensaver lock-enabled`, `org.gnome.desktop.session idle-delay`, `org.gnome.desktop.lockdown disable-lock-screen`). The build removes the D-Bus activation files of services a container does not need: localsearch and Tracker miners, goa-daemon and the identity service, the gvfs volume monitors, GeoClue and UDisks. evolution-data-server is not installed. Files, the dock and the desktop icons work without them. Idle memory of the container fell from 761 MiB to 569 MiB in the spike; the README states the number measured on the built image.
 
 ## Risks / Trade-offs
 
 - [Mutter's D-Bus API changes between GNOME releases] → `vncd` checks the `Version` property at start and logs a clear error when it is below 4; CI runs the smoke test on every build.
 - [GNOME Shell crash ends every Wayland client] → Programs restart only if they are supervised; the spec promises the shell comes back, not the windows.
-- [The capture helper ties the image to libpipewire's ABI] → It is built in the same `docker build` from the same base image, so they always match.
+- [`gst-launch-1.0` is a tool, and its output format is the caps string] → `vncd` passes explicit caps and checks the byte count per frame; the smoke test reads a frame.
+- [No consumer, no pointer] → The capture runs whenever GNOME Shell runs, so input works with no viewer connected.
 - [Memory] → GNOME stays the heavy flavor; labwc is the light Wayland choice and the README says so.
-- [Text input candidate 2 depends on GNOME Shell internals] → The extension is small, pinned to the shell version in `metadata.json`, and checked by the smoke test.
+- [The extension depends on GNOME Shell internals] → The extension is small, pinned to the shell version in `metadata.json`, and checked by the smoke test.
 
 ## Migration Plan
 
 Archive `wayland-webrtc` first; these deltas assume its requirements are in the main specs. The `ubuntu:26.04` `gnome` tag is new, so no user migrates. Rollback is removing the matrix entry.
 
-## Open Questions
+## Spike results
 
-- Which `gsd-*` daemons the desktop needs. The spike task answers it without changing the specs.
+Run on 2026-12-11 in `ubuntu:26.04` on arm64 (Docker Desktop on macOS) with GNOME Shell 50.1, Mutter ScreenCast version 4.
+
+| Question | Result |
+|---|---|
+| Settings daemons | All six listed above start and stay up. `gsd-xsettings` exits with "Authorization required" until it gets Xwayland's `XAUTHORITY`. |
+| Capture | `pipewiresrc` gives BGRx at 1280x800, about 19 frames per second while the pointer moves, at 3% CPU for `gst-launch-1.0`. The pointer is drawn into the frame. No damage rectangles reach the pipe. |
+| Resize | New caps on the same node took the monitor from 1024x768 to 1600x900 and 900x600 with a terminal window and the dock in place. `ApplyMonitorsConfig` was not needed. |
+| Text | Unicode keysyms are dropped. `Main.inputMethod.commit` typed `中文輸入` into gnome-terminal and Text Editor, after ASCII typed with keysyms. Chromium is not in the spike container; task 7.2 checks it. |
+| Window list | `GetWindows` answers `AccessDenied` to a plain client. |
+| Xwayland | GNOME Shell starts Xwayland at start-up as `Xwayland :N -rootless … -auth $XDG_RUNTIME_DIR/.mutter-Xwaylandauth.XXXXXX`. `vncd` reads the display and the auth file from that command line in `/proc`. |
+| Memory | 761 MiB idle with every package, 569 MiB with the services above not activatable. |

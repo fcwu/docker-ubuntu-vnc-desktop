@@ -36,7 +36,9 @@ Alternative considered: Xwayland inside labwc and keep every X11 code path. It w
 The supervisor gets a second process group for `labwc`, in this order: the session D-Bus daemon, PipeWire, WirePlumber, pipewire-pulse, labwc, then wayvnc once the Wayland socket exists. Restart, backoff and shutdown rules stay as they are. `/api/reset` restarts only labwc and wayvnc when the live resize fails.
 
 ### WayVNC replaces Xvnc on port 5900
-wayvnc attaches to labwc and listens on 127.0.0.1 and the container address, port 5900, so `/websockify` and outside VNC clients work unchanged. wayvnc does not offer VncAuth. When `VNC_PASSWORD` is set, `vncd` writes a wayvnc config with `enable_auth`, the desktop user's name and that password, and an RSA key for RSA-AES security, which noVNC 1.4 and later support. noVNC then asks for user name and password instead of password only. The README says so. VNC clients without RSA-AES need an SSH tunnel or no `VNC_PASSWORD`.
+wayvnc attaches to labwc and listens on all addresses, port 5900, so `/websockify` and outside VNC clients work unchanged. On wayvnc 0.9 `vncd` passes `--disable-resizing`, so VNC clients cannot change the screen size; wayvnc 0.7 has no client resizing. labwc's headless output starts at 1280x720, so `vncd` sets the configured size with `wlr-randr` before it reports the desktop healthy.
+
+wayvnc does not offer VncAuth. When `VNC_PASSWORD` is set, `vncd` writes a wayvnc config with `enable_auth=true`, the desktop user's name, that password and `relax_encryption=true`. wayvnc then offers RSA-AES (types 5 and 129) and Apple Remote Desktop (type 30); without `relax_encryption` it offers only RSA-AES, which noVNC does not support (noVNC 1.7 supports type 6, RA2ne, not 5 or 129). noVNC picks Apple Remote Desktop and asks for user name and password; TigerVNC and other native clients pick RSA-AES. wayvnc generates its RSA key itself, so no key file is needed.
 
 ### One Wayland client in vncd
 A new module keeps a `wayland-client` connection to labwc on its own thread, the way `xclip.rs` keeps an X connection. It binds:
@@ -78,18 +80,47 @@ The `Agent` trait gets a Wayland implementation next to `xagent.rs`:
 - `windows`: title, app ID and the active state from foreign-toplevel. The protocol does not expose position or size, so `x`, `y`, `width` and `height` are `null` on this flavor. The MCP tool description says so.
 
 ### Text from the browser's input method
-`/api/type` receives text the user composed with the host's input method. In this flavor it goes through the same virtual keyboard as the agent's `type` action: a keymap with the needed keysyms is uploaded, the keys are pressed, and the keymap stays until the next call. Each switch between wayvnc's keyboard and this one sends the focused program a new keymap, so typing that alternates quickly between VNC keys and composed text is the case to test.
+`/api/type` receives text the user composed with the host's input method. It takes one of two paths:
+- Input method: if labwc offers `zwp_input_method_manager_v2` (labwc 0.8 and later, so debian:13 and ubuntu:26.04) and the focused program has text input enabled, `vncd` sends the text with `commit_string`. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
+- Virtual keyboard: otherwise, and always on ubuntu:24.04, the text goes through the same virtual keyboard as the agent's `type` action. `vncd` uploads a keymap with the needed keysyms, presses the keys and keeps the keymap until the next call. Xwayland programs always take this path.
 
-If labwc offers `zwp_input_method_manager_v2`, `vncd` also registers as an input method and sends the text with `commit_string` when the focused program has enabled text input (text-input-v3: foot, GTK, Chromium with `--enable-wayland-ime`). No keys are simulated on that path. Programs without text input, Xwayland programs among them, get the virtual keyboard. Task 1.6 measures both paths and decides whether the input method path is worth keeping.
+`vncd` chooses the keycodes of the generated keymap itself and leaves out keycodes that programs treat as special keys. Chromium, on Wayland and on Xwayland alike, drops a CJK character whose keycode is evdev 1 (`KEY_ESC`), which is the first keycode `wtype` assigns; a Latin letter on that keycode is typed.
+
+VNC keys and `/api/type` reach labwc through two clients, wayvnc and `vncd`, with no order between them. When composed text follows a VNC key by less than about 10 ms, the two can swap; at 50 ms they never did. `/websockify` runs through `vncd`, so `/api/type` waits until 50 ms after the last client-to-server bytes it forwarded on any VNC connection before it types. A person composing Chinese takes far longer than that between the last key and the committed text.
 
 ### Clipboard on Wayland
 data-control replaces XFIXES and selections. Text from the desktop is read as `text/plain;charset=utf-8` and published on `api/clipboard`. Text from the browser makes `vncd` the selection owner for both the clipboard and the primary selection. The web client and the WebSocket protocol stay the same.
 
 ## Risks / Trade-offs
 
-- [labwc 0.7.1 on ubuntu:24.04] It may lack a protocol this design binds, data-control or output management in particular → task 1 checks each protocol on all three bases before anything else is built; a missing one is turned off on that base and noted in the README, or that base is dropped from the flavor.
-- [wayvnc authentication] Users of `VNC_PASSWORD` must type a user name, and some native VNC clients do not speak RSA-AES → documented; the X11 flavors keep VncAuth.
+- [labwc 0.7.1 on ubuntu:24.04] It has every protocol this design binds except input-method-v2 → `/api/type` uses the virtual keyboard there.
+- [wayvnc authentication] Users of `VNC_PASSWORD` must type a user name. Apple Remote Desktop security is weak (128-bit Diffie-Hellman, AES-128-ECB), about as weak as the VncAuth the X11 flavors use → the README keeps telling users to put HTTPS in front and not to expose port 5900.
 - [CPU cost] Software H.264 at 1920x1080 and 30 fps takes about one core → the encoder runs only while someone watches, and damage-based capture skips idle frames.
 - [UDP not reachable] Corporate networks often block UDP → the client falls back to the VNC picture after 5 seconds; TURN is a non-goal for now.
 - [Wrong candidate address] Split DNS or NAT can make the Host header resolve to an address the browser cannot reach → `WEBRTC_HOST` overrides it, and the fallback keeps the desktop usable.
-- [Binary size] str0m and its crypto add to the static binary → measured in task 3; OpenSSL is avoided in favour of a pure-Rust crypto backend if str0m offers one, so the musl build stays static.
+- [Binary size] str0m 0.26 with the `rust-crypto` feature adds about 2.9 MB to the static aarch64 binary; it needs neither OpenSSL nor a C compiler.
+
+## Spike results
+
+Measured on 2026-12-10 with throwaway containers on an arm64 Mac (Docker Desktop), ubuntu:24.04, ubuntu:26.04 and debian:13. The spike code is not part of this change.
+
+| Check | 24.04 (labwc 0.7.1, wayvnc 0.7.2) | 26.04 (0.9.3, 0.9.1) | debian:13 (0.8.3, 0.9.1) |
+|-------|------|------|------|
+| labwc headless + pixman as uid 1000, no `--privileged`, no logind | works | works | works |
+| screencopy, data-control, virtual pointer, virtual keyboard, foreign-toplevel, output management | all present | all present | all present |
+| input-method-v2, text-input-v3 | missing | present | present |
+| `wlr-randr --custom-mode` while a VNC client is connected | client gets ExtendedDesktopSize 1600x900 | same | same |
+| PipeWire, WirePlumber, pipewire-pulse without systemd; `vncd` null sink default; `ffmpeg -f pulse` records its monitor | works | works | works |
+| wayvnc `enable_auth` + `relax_encryption` | offers 129, 5, 30 | same; noVNC 1.7 connects with user name and password | same |
+
+WebRTC (26.04 container, `-p 8443:8443/udp`, candidate 127.0.0.1): str0m 0.26 with `rust-crypto` builds as a static musl binary for aarch64 and x86_64. Chromium connects through ICE-lite, decodes ffmpeg `libx264` constrained baseline 1280x720 at 30 fps with about 10 ms in its jitter buffer, and a second tab on the same UDP port decodes at the same time.
+
+Typing (VNC keys `ab`, composed `中文`, VNC keys `cd`, repeated):
+
+| Program | Virtual keyboard (`wtype`) | Input method (`commit_string`) |
+|---------|------------------|------------------|
+| foot, debian:13 and 24.04 | correct | correct (debian:13) |
+| Chromium on Wayland, debian:13 | drops `中` when it sits on the first keycode; correct otherwise | correct |
+| Chromium on Xwayland, debian:13 | same as on Wayland | not offered: the program has no text input |
+
+The two paths also swap order with VNC keys sent less than about 10 ms earlier, as described under the input method decision. xterm under Xwayland exited right after start in the spike container and was not tested.

@@ -19,7 +19,7 @@ The runtime SHALL start the VNC server on port 5900 and the desktop session for 
 - **THEN** labwc and wayvnc run again within 15 seconds and a VNC client on port 5900 sees the desktop
 
 ### Requirement: VNC options
-In the `xfce4` and `gnome` flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password over RSA-AES security, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. When `X11VNC_ARGS` is set, the runtime SHALL log a warning that names `XVNC_ARGS` and SHALL NOT pass its value to any program.
+In the `xfce4` and `gnome` flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password, offering security types that noVNC supports, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. When `X11VNC_ARGS` is set, the runtime SHALL log a warning that names `XVNC_ARGS` and SHALL NOT pass its value to any program.
 
 #### Scenario: VNC password
 - **WHEN** an `xfce4` container starts with `VNC_PASSWORD=secret`
@@ -94,7 +94,7 @@ In the `labwc` flavor `vncd` SHALL implement the agent operations through Waylan
 - **THEN** both windows are listed with their titles and app IDs, one of them as `active`, and geometry fields are `null`
 
 ### Requirement: Text input on Wayland
-In the `labwc` flavor `/api/type` SHALL type its text into the focused window, including characters outside the user's keyboard layout, through a virtual keyboard, or through the input method protocol when the focused program has text input enabled and labwc offers that protocol. Keys typed through VNC before and after a request SHALL arrive in order and with the user's layout.
+In the `labwc` flavor `/api/type` SHALL type its text into the focused window, including characters outside the user's keyboard layout, through a virtual keyboard, or through the input method protocol when the focused program has text input enabled and labwc offers that protocol. Keys typed through VNC more than 50 ms before a request, and keys typed after it returns, SHALL arrive in order and with the user's layout. No character of the text SHALL be lost, whichever character comes first.
 
 #### Scenario: Composed Chinese in Chromium
 - **WHEN** Chromium on Wayland has a text field focused and a client posts `{"text":"中文輸入"}` to `/api/type`

@@ -33,9 +33,17 @@ pub fn run(cfg: &Config) -> Result<Option<PathBuf>> {
     {
         warn!("cannot hand /dev/snd to group adm: {e:#}");
     }
-    if cfg.desktop.is_wayland() {
-        let _ = fs::remove_file(VNC_PASSWORD_FILE);
-        return write_wayvnc_config(cfg, uid, gid).map(Some);
+    match cfg.desktop {
+        Desktop::Labwc => {
+            let _ = fs::remove_file(VNC_PASSWORD_FILE);
+            return write_wayvnc_config(cfg, uid, gid).map(Some);
+        }
+        // The VNC server is part of vncd and keeps the password in memory.
+        Desktop::GnomeWayland => {
+            let _ = fs::remove_file(VNC_PASSWORD_FILE);
+            return Ok(None);
+        }
+        Desktop::Xfce4 | Desktop::Gnome => {}
     }
     let pw = match &cfg.vnc_password {
         Some(p) => Some(write_vnc_password(p)?),
@@ -146,7 +154,7 @@ fn prepare_home(cfg: &Config, uid: Uid, gid: Gid) -> Result<()> {
         // gnome-shell uses logind when /run/systemd/seats exists, and
         // crashes when logind does not answer. The systemd package creates
         // the directory at build time and /run is part of the image.
-        Desktop::Gnome => {
+        Desktop::Gnome | Desktop::GnomeWayland => {
             if let Err(e) = fs::remove_dir_all("/run/systemd/seats")
                 && e.kind() != std::io::ErrorKind::NotFound
             {

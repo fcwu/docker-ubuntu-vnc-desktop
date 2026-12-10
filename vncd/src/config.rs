@@ -17,6 +17,9 @@ pub const DEFAULT_RESOLUTION: Resolution = Resolution {
     height: 768,
 };
 pub const MAX_DIMENSION: u32 = 8192;
+/// Written by the image build for `FLAVOR=gnome` on Ubuntu 26.04, which runs
+/// on Wayland although the flavor is still called `gnome`.
+pub const DESKTOP_FILE: &str = "/etc/vncd/desktop";
 /// README section on terminating TLS in front of the container.
 pub const REVERSE_PROXY_DOCS: &str =
     "https://github.com/fcwu/docker-ubuntu-vnc-desktop#running-behind-a-reverse-proxy";
@@ -69,6 +72,9 @@ pub enum Desktop {
     Gnome,
     /// labwc on the wlroots headless backend, served by wayvnc.
     Labwc,
+    /// GNOME Shell as a headless Wayland compositor (Ubuntu 26.04), served
+    /// by the VNC server in `vncd`.
+    GnomeWayland,
 }
 
 impl Desktop {
@@ -77,13 +83,14 @@ impl Desktop {
             "xfce" | "xfce4" => Ok(Self::Xfce4),
             "gnome" => Ok(Self::Gnome),
             "labwc" => Ok(Self::Labwc),
+            "gnome-wayland" => Ok(Self::GnomeWayland),
             other => bail!("unknown desktop {other:?}, expected xfce4, gnome or labwc"),
         }
     }
 
     /// The desktop runs on a Wayland compositor instead of Xvnc.
     pub fn is_wayland(self) -> bool {
-        self == Self::Labwc
+        matches!(self, Self::Labwc | Self::GnomeWayland)
     }
 }
 
@@ -128,8 +135,14 @@ pub struct Config {
 }
 
 impl Config {
+    /// The image records its desktop in [`DESKTOP_FILE`] when the flavor
+    /// name alone does not say it; that wins over `VNCD_DESKTOP`.
     pub fn from_env() -> Result<Self> {
-        Self::from_lookup(|k| std::env::var(k).ok())
+        let image_desktop = std::fs::read_to_string(DESKTOP_FILE).ok();
+        Self::from_lookup(|k| match (k, &image_desktop) {
+            ("VNCD_DESKTOP", Some(d)) => Some(d.trim().to_string()),
+            _ => std::env::var(k).ok(),
+        })
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
@@ -230,9 +243,11 @@ impl Config {
     /// wayvnc takes no Xvnc options, so the labwc flavor ignores `XVNC_ARGS`.
     pub fn ignored_xvnc_args_warning(&self) -> Option<String> {
         (self.desktop.is_wayland() && !self.xvnc_args.is_empty()).then(|| {
-            "XVNC_ARGS is set, but the labwc flavor runs wayvnc instead of Xvnc: XVNC_ARGS is \
-             ignored"
-                .to_string()
+            let server = match self.desktop {
+                Desktop::GnomeWayland => "GNOME on Wayland is served by vncd",
+                _ => "the labwc flavor runs wayvnc",
+            };
+            format!("XVNC_ARGS is set, but {server} instead of Xvnc: XVNC_ARGS is ignored")
         })
     }
 
@@ -324,6 +339,14 @@ mod tests {
         let c = cfg(&[("VNCD_DESKTOP", "labwc"), ("XVNC_ARGS", "-ZlibLevel 1")]).unwrap();
         let w = c.ignored_xvnc_args_warning().unwrap();
         assert!(w.contains("XVNC_ARGS") && w.contains("labwc"), "{w}");
+        let g = cfg(&[
+            ("VNCD_DESKTOP", "gnome-wayland"),
+            ("XVNC_ARGS", "-ZlibLevel 1"),
+        ])
+        .unwrap()
+        .ignored_xvnc_args_warning()
+        .unwrap();
+        assert!(g.contains("XVNC_ARGS") && g.contains("GNOME"), "{g}");
         assert_eq!(
             cfg(&[("VNCD_DESKTOP", "labwc")])
                 .unwrap()
@@ -356,7 +379,11 @@ mod tests {
         assert_eq!(Desktop::parse("xfce4").unwrap(), Desktop::Xfce4);
         assert_eq!(Desktop::parse("GNOME").unwrap(), Desktop::Gnome);
         assert_eq!(Desktop::parse("labwc").unwrap(), Desktop::Labwc);
-        assert!(Desktop::Labwc.is_wayland());
+        assert_eq!(
+            Desktop::parse("gnome-wayland").unwrap(),
+            Desktop::GnomeWayland
+        );
+        assert!(Desktop::Labwc.is_wayland() && Desktop::GnomeWayland.is_wayland());
         assert!(!Desktop::Xfce4.is_wayland() && !Desktop::Gnome.is_wayland());
         let e = Desktop::parse("lxde").unwrap_err().to_string();
         assert!(

@@ -110,6 +110,7 @@ pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
     match cfg.desktop {
         Desktop::Gnome => gnome(cfg, Path::new(UBUNTU_XSESSION).exists()),
         Desktop::Labwc => labwc(cfg, None),
+        Desktop::GnomeWayland => gnome_wayland(cfg),
         Desktop::Xfce4 => {
             vec![
                 ProgramSpec::new("xfce4", strings(&["/usr/bin/startxfce4"]), 15)
@@ -180,8 +181,8 @@ pub fn session_bus_socket(cfg: &Config) -> PathBuf {
 pub const XWAYLAND_DISPLAY: &str = ":0";
 
 /// Point an extra program from conf.d at the desktop. It comes with
-/// `DISPLAY=:1`, which exists only in the X11 flavors; in labwc it gets
-/// labwc's Wayland socket and Xwayland's display instead.
+/// `DISPLAY=:1`, which exists only in the X11 flavors; on Wayland it gets
+/// the compositor's socket, the session bus and Xwayland's display instead.
 pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
     if !cfg.desktop.is_wayland() {
         return;
@@ -194,7 +195,24 @@ pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
             "XDG_RUNTIME_DIR".into(),
             cfg.runtime_dir().display().to_string(),
         ),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={}", session_bus_socket(cfg).display()),
+        ),
     ]);
+    if cfg.desktop == Desktop::GnomeWayland {
+        spec.env.push((
+            "XAUTHORITY".into(),
+            xwayland_auth_link(cfg).display().to_string(),
+        ));
+    }
+}
+
+/// GNOME Shell gives Xwayland a cookie file with a random name in the
+/// runtime directory. `vncd` keeps this link pointing at the current one,
+/// so X11 programs started outside the shell can connect.
+pub fn xwayland_auth_link(cfg: &Config) -> PathBuf {
+    cfg.runtime_dir().join("vncd-xauthority")
 }
 
 /// Wayland socket that labwc creates.
@@ -224,27 +242,7 @@ fn wayland_program(cfg: &Config, name: &str, argv: &[&str], priority: i32) -> Pr
 /// credentials (see `setup`).
 fn labwc(cfg: &Config, wayvnc_config: Option<&Path>) -> Vec<ProgramSpec> {
     let rt = cfg.runtime_dir();
-    let bus_socket = session_bus_socket(cfg);
-    let bus_address = format!("--address=unix:path={}", bus_socket.display());
-    let mut bus = wayland_program(
-        cfg,
-        "dbus-session",
-        &[
-            "/usr/bin/dbus-daemon",
-            "--session",
-            &bus_address,
-            "--nofork",
-            "--nopidfile",
-        ],
-        12,
-    );
-    bus.ready_path = Some(bus_socket.clone());
-    bus.cleanup = vec![bus_socket];
-
-    let mut pipewire = wayland_program(cfg, "pipewire", &["/usr/bin/pipewire"], 13);
-    pipewire.ready_path = Some(rt.join("pipewire-0"));
-    let wireplumber = wayland_program(cfg, "wireplumber", &["/usr/bin/wireplumber"], 14);
-    let pulse = wayland_program(cfg, "pipewire-pulse", &["/usr/bin/pipewire-pulse"], 14);
+    let bus = session_bus(cfg);
 
     let mut labwc = wayland_program(cfg, "labwc", &["/usr/bin/labwc"], 15);
     labwc.env.extend(
@@ -278,15 +276,124 @@ fn labwc(cfg: &Config, wayvnc_config: Option<&Path>) -> Vec<ProgramSpec> {
         .push(("WAYLAND_DISPLAY".into(), WAYLAND_DISPLAY.into()));
     wayvnc.x_group = true;
 
-    vec![bus, pipewire, wireplumber, pulse, labwc, wayvnc]
+    let mut v = vec![bus];
+    v.extend(sound_server(cfg));
+    v.extend([labwc, wayvnc]);
+    v
+}
+
+/// Present once `vncd logind` owns `org.freedesktop.login1`.
+pub const LOGIND_READY: &str = "/run/vncd-login1";
+/// Config of the session bus in GNOME on Wayland: it lets root, and so
+/// `vncd`, talk to GNOME Shell.
+pub const SESSION_BUS_CONFIG: &str = "/etc/vncd/session-bus.conf";
+/// Settings daemons GNOME Shell needs without gnome-session.
+const GNOME_SETTINGS_DAEMONS: &[&str] = &[
+    "gsd-xsettings",
+    "gsd-keyboard",
+    "gsd-media-keys",
+    "gsd-a11y-settings",
+    "gsd-sound",
+    "gsd-housekeeping",
+];
+
+/// GNOME Shell as a headless Wayland compositor, without gnome-session and
+/// systemd: a system bus with the logind stand-in of `vncd`, the session bus,
+/// PipeWire, the shell in the Ubuntu session mode and the settings daemons.
+/// The VNC server is part of `vncd`. `/api/reset` restarts the shell and the
+/// settings daemons.
+fn gnome_wayland(cfg: &Config) -> Vec<ProgramSpec> {
+    let mut v = gnome(cfg, true);
+    v.truncate(1);
+    let mut logind = ProgramSpec::new(
+        "logind",
+        strings(&["/usr/local/bin/vncd", "logind", &cfg.user]),
+        13,
+    );
+    logind.env.clear();
+    logind.x_group = false;
+    logind.ready_path = Some(PathBuf::from(LOGIND_READY));
+    logind.cleanup = vec![PathBuf::from(LOGIND_READY)];
+    v.push(logind);
+
+    let mut bus = session_bus(cfg);
+    let conf = format!("--config-file={SESSION_BUS_CONFIG}");
+    bus.argv[1] = conf;
+    v.push(bus);
+    v.extend(sound_server(cfg));
+
+    let mut shell = wayland_program(
+        cfg,
+        "gnome-shell",
+        &["/usr/bin/gnome-shell", "--headless", "--wayland"],
+        15,
+    );
+    shell.env.extend(
+        [
+            ("XDG_SESSION_TYPE", "wayland"),
+            ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"),
+            ("XDG_SESSION_DESKTOP", "ubuntu"),
+            ("GNOME_SHELL_SESSION_MODE", "ubuntu"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string())),
+    );
+    shell.ready_path = Some(wayland_socket(cfg));
+    shell.cleanup = vec![
+        wayland_socket(cfg),
+        cfg.runtime_dir().join(format!("{WAYLAND_DISPLAY}.lock")),
+    ];
+    shell.x_group = true;
+    v.push(shell);
+
+    for d in GNOME_SETTINGS_DAEMONS {
+        let path = format!("/usr/libexec/{d}");
+        let mut p = wayland_program(cfg, d, &[&path], 16);
+        extra_program_env(cfg, &mut p);
+        p.x_group = true;
+        v.push(p);
+    }
+    v
+}
+
+/// The desktop user's session bus at [`session_bus_socket`].
+fn session_bus(cfg: &Config) -> ProgramSpec {
+    let bus_socket = session_bus_socket(cfg);
+    let bus_address = format!("--address=unix:path={}", bus_socket.display());
+    let mut bus = wayland_program(
+        cfg,
+        "dbus-session",
+        &[
+            "/usr/bin/dbus-daemon",
+            "--session",
+            &bus_address,
+            "--nofork",
+            "--nopidfile",
+        ],
+        12,
+    );
+    bus.ready_path = Some(bus_socket.clone());
+    bus.cleanup = vec![bus_socket];
+    bus
+}
+
+/// PipeWire with its session manager and PulseAudio server.
+fn sound_server(cfg: &Config) -> Vec<ProgramSpec> {
+    let mut pipewire = wayland_program(cfg, "pipewire", &["/usr/bin/pipewire"], 13);
+    pipewire.ready_path = Some(cfg.runtime_dir().join("pipewire-0"));
+    let wireplumber = wayland_program(cfg, "wireplumber", &["/usr/bin/wireplumber"], 14);
+    let pulse = wayland_program(cfg, "pipewire-pulse", &["/usr/bin/pipewire-pulse"], 14);
+    vec![pipewire, wireplumber, pulse]
 }
 
 /// The display group in start order: Xvnc, then the desktop session; for a
-/// Wayland desktop, the session alone, which brings its own VNC server.
-/// `password_file` is Xvnc's password file, or wayvnc's config file.
+/// Wayland desktop, the session alone, which brings its own VNC server or
+/// is served by `vncd`. `password_file` is Xvnc's password file, or
+/// wayvnc's config file.
 pub fn x_group(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Vec<ProgramSpec> {
-    if cfg.desktop.is_wayland() {
-        return labwc(cfg, password_file);
+    match cfg.desktop {
+        Desktop::Labwc => return labwc(cfg, password_file),
+        Desktop::GnomeWayland => return gnome_wayland(cfg),
+        Desktop::Xfce4 | Desktop::Gnome => {}
     }
     let mut v = vec![xvnc(cfg, res, password_file)];
     v.extend(desktop(cfg));
@@ -379,6 +486,111 @@ mod tests {
         assert!(session.env.contains(&("HOME".into(), "/home/doro".into())));
         assert_eq!(session.directory.as_deref(), Some(Path::new("/home/doro")));
         assert_eq!(g[0].user, None, "Xvnc stays root");
+    }
+
+    #[test]
+    fn gnome_wayland_group() {
+        let c = cfg(&[("VNCD_DESKTOP", "gnome-wayland"), ("USER", "doro")]);
+        let g = x_group(
+            &c,
+            Resolution {
+                width: 800,
+                height: 600,
+            },
+            None,
+        );
+        assert_eq!(
+            names(&g),
+            [
+                "dbus-system",
+                "logind",
+                "dbus-session",
+                "pipewire",
+                "wireplumber",
+                "pipewire-pulse",
+                "gnome-shell",
+                "gsd-xsettings",
+                "gsd-keyboard",
+                "gsd-media-keys",
+                "gsd-a11y-settings",
+                "gsd-sound",
+                "gsd-housekeeping",
+            ]
+        );
+        let by = |n: &str| g.iter().find(|p| p.name == n).unwrap();
+        let env =
+            |p: &ProgramSpec, k: &str| p.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+
+        let logind = by("logind");
+        assert_eq!(logind.argv, ["/usr/local/bin/vncd", "logind", "doro"]);
+        assert_eq!(
+            logind.user, None,
+            "logind owns its name on the system bus as root"
+        );
+        assert!(logind.priority > by("dbus-system").priority);
+        assert!(logind.priority < by("gnome-shell").priority);
+        assert_eq!(logind.ready_path.as_deref(), Some(Path::new(LOGIND_READY)));
+        assert!(!logind.x_group);
+
+        let bus = by("dbus-session");
+        assert!(
+            bus.argv
+                .contains(&format!("--config-file={SESSION_BUS_CONFIG}"))
+        );
+        assert!(!bus.argv.contains(&"--session".to_string()));
+        assert_eq!(bus.user.as_deref(), Some("doro"));
+
+        let shell = by("gnome-shell");
+        assert_eq!(
+            shell.argv,
+            ["/usr/bin/gnome-shell", "--headless", "--wayland"]
+        );
+        assert_eq!(shell.user.as_deref(), Some("doro"));
+        assert_eq!(
+            env(shell, "GNOME_SHELL_SESSION_MODE").as_deref(),
+            Some("ubuntu")
+        );
+        assert_eq!(env(shell, "XDG_SESSION_TYPE").as_deref(), Some("wayland"));
+        assert_eq!(
+            env(shell, "DISPLAY"),
+            None,
+            "the shell starts its own Xwayland"
+        );
+        assert_eq!(
+            shell.ready_path.as_deref(),
+            Some(Path::new("/tmp/runtime-doro/wayland-0"))
+        );
+        assert!(shell.x_group);
+
+        let xs = by("gsd-xsettings");
+        assert_eq!(xs.argv, ["/usr/libexec/gsd-xsettings"]);
+        assert_eq!(env(xs, "DISPLAY").as_deref(), Some(":0"));
+        assert_eq!(
+            env(xs, "XAUTHORITY").as_deref(),
+            Some("/tmp/runtime-doro/vncd-xauthority")
+        );
+        assert!(xs.priority > shell.priority && xs.x_group);
+        assert!(g.iter().all(|p| p.name.starts_with("dbus-system")
+            || p.name == "logind"
+            || env(p, "DBUS_SESSION_BUS_ADDRESS").is_some()));
+    }
+
+    #[test]
+    fn extra_programs_on_gnome_wayland() {
+        let mut p = ProgramSpec::new("term", strings(&["/usr/bin/gnome-terminal"]), 999);
+        p.env = vec![("DISPLAY".into(), ":1".into())];
+        extra_program_env(
+            &cfg(&[("VNCD_DESKTOP", "gnome-wayland"), ("USER", "doro")]),
+            &mut p,
+        );
+        let get = |k: &str| p.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("DISPLAY"), Some(":0"));
+        assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(get("XAUTHORITY"), Some("/tmp/runtime-doro/vncd-xauthority"));
+        assert_eq!(
+            get("DBUS_SESSION_BUS_ADDRESS"),
+            Some("unix:path=/tmp/runtime-doro/bus")
+        );
     }
 
     #[test]

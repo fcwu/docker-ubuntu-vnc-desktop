@@ -964,6 +964,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wayland_size_comes_back_after_a_crash() {
+        let res = Resolution {
+            width: 900,
+            height: 600,
+        };
+        for (desktop, restored) in [("labwc", true), ("xfce4", false)] {
+            let (state, fake, _d) = setup(&[("VNCD_DESKTOP", desktop)]);
+            state.health_tick().await;
+            state.reset(Some(res), Duration::ZERO).await;
+            fake.resizes.lock().unwrap().clear();
+            // labwc crashed and the supervisor started it again at 1280x720.
+            fake.healthy.store(false, Ordering::SeqCst);
+            state.health_tick().await;
+            fake.healthy.store(true, Ordering::SeqCst);
+            state.health_tick().await;
+            state.health_tick().await;
+            let want: &[Resolution] = if restored { &[res] } else { &[] };
+            assert_eq!(*fake.resizes.lock().unwrap(), want, "{desktop}");
+        }
+    }
+
+    #[tokio::test]
+    async fn vnc_username_for_wayvnc() {
+        async fn config(vars: &[(&str, &str)]) -> serde_json::Value {
+            let (state, _fake, _d) = setup(vars);
+            let (_, body) = get(&app(state, None), "/api/state?id=-1", None).await;
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]["config"].clone()
+        }
+        let labwc = [("VNCD_DESKTOP", "labwc"), ("USER", "doro")];
+        let with_pw = [labwc[0], labwc[1], ("VNC_PASSWORD", "pw")];
+        // wayvnc's Apple Remote Desktop security asks for a user name.
+        assert_eq!(config(&with_pw).await["vncUsername"], "doro");
+        assert!(config(&labwc).await.get("vncUsername").is_none());
+        assert!(
+            config(&[("USER", "doro"), ("VNC_PASSWORD", "pw")])
+                .await
+                .get("vncUsername")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn video_without_ffmpeg() {
         let (state, _fake, _d) = setup(&[("PATH", "/nonexistent")]);
         let svc = app(state, None);

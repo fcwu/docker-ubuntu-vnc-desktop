@@ -11,6 +11,8 @@
 // 5. Lets the browser's input method type into the desktop: noVNC's
 //    keyboard listens on a text field instead of the canvas, and text the
 //    input method commits is typed by vncd through /api/type.
+// 6. Fills in the user name that wayvnc (labwc flavor) asks for, so the
+//    credentials dialog shows only the password field.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
@@ -41,8 +43,32 @@ setInterval(() => {
     lastRfb = UI.rfb;
     detachRfbClipboard(UI.rfb);
     installImeBridge(UI.rfb);
+    UI.rfb.addEventListener('credentialsrequired', fillUsername);
   }
 }, 250);
+
+// ---------------------------------------------------------------------------
+// User name for wayvnc
+
+// Runs after noVNC's own listener has opened the dialog.
+async function fillUsername(e) {
+  if (e.detail.types.indexOf('username') === -1) return;
+  let name;
+  try {
+    const url = new URL('../../api/state', location.href);
+    url.username = '';
+    url.password = '';
+    url.search = 'id=-1';
+    const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' });
+    name = (await res.json()).data.config.vncUsername;
+  } catch (err) {
+    return;
+  }
+  if (!name) return;
+  document.getElementById('noVNC_username_input').value = name;
+  document.getElementById('noVNC_username_block').classList.add('noVNC_hidden');
+  document.getElementById('noVNC_password_input').focus();
+}
 
 // ---------------------------------------------------------------------------
 // Clipboard

@@ -219,6 +219,15 @@ impl Config {
         })
     }
 
+    /// wayvnc takes no Xvnc options, so the labwc flavor ignores `XVNC_ARGS`.
+    pub fn ignored_xvnc_args_warning(&self) -> Option<String> {
+        (self.desktop.is_wayland() && !self.xvnc_args.is_empty()).then(|| {
+            "XVNC_ARGS is set, but the labwc flavor runs wayvnc instead of Xvnc: XVNC_ARGS is \
+             ignored"
+                .to_string()
+        })
+    }
+
     pub fn initial_resolution(&self) -> Resolution {
         self.resolution.unwrap_or(DEFAULT_RESOLUTION)
     }
@@ -300,6 +309,25 @@ mod tests {
         assert_eq!(c.removed_x11vnc_warning(), None);
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
         assert!(!c.agent_api);
+    }
+
+    #[test]
+    fn xvnc_args_are_ignored_on_wayland() {
+        let c = cfg(&[("VNCD_DESKTOP", "labwc"), ("XVNC_ARGS", "-ZlibLevel 1")]).unwrap();
+        let w = c.ignored_xvnc_args_warning().unwrap();
+        assert!(w.contains("XVNC_ARGS") && w.contains("labwc"), "{w}");
+        assert_eq!(
+            cfg(&[("VNCD_DESKTOP", "labwc")])
+                .unwrap()
+                .ignored_xvnc_args_warning(),
+            None
+        );
+        assert_eq!(
+            cfg(&[("XVNC_ARGS", "-ZlibLevel 1")])
+                .unwrap()
+                .ignored_xvnc_args_warning(),
+            None
+        );
     }
 
     #[test]

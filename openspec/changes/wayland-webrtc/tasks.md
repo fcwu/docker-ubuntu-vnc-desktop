@@ -14,11 +14,11 @@
 
 ## 3. Runtime
 
-- [ ] 3.1 Wayland process set in the supervisor: session D-Bus, PipeWire group, labwc, wayvnc after the Wayland socket; `XDG_RUNTIME_DIR` owned by the desktop user; verify killing labwc restarts labwc and wayvnc
-- [ ] 3.2 wayvnc config from `VNC_PASSWORD` (user name, password, `relax_encryption`), `--disable-resizing`, initial size through `wlr-randr`; `XVNC_ARGS` warning; verify noVNC connects with and without a password and TigerVNC viewer connects with RSA-AES
-- [ ] 3.3 Wayland client thread in `vncd`: connect, bind the protocols, reconnect after labwc restarts; verify against a running labwc
-- [ ] 3.4 Resize through `wlr-randr` behind the same interface as `xrandr.rs`, with fallback restart; verify `/api/reset?w=1600&h=900` then `900x600` keeps an open terminal
-- [ ] 3.5 Clipboard through data-control behind the interface of `xclip.rs`; verify desktop → `/api/clipboard` and browser → `wl-paste` and `wl-paste --primary` with `複製 copy`
+- [x] 3.1 Wayland process set in the supervisor: session D-Bus, PipeWire group, labwc, wayvnc after the Wayland socket; `XDG_RUNTIME_DIR` owned by the desktop user; verify killing labwc restarts labwc and wayvnc
+- [x] 3.2 wayvnc config from `VNC_PASSWORD` (user name, password, `relax_encryption`), `--disable-resizing`, initial size through `wlr-randr`; `XVNC_ARGS` warning; verify noVNC connects with and without a password and TigerVNC viewer connects with RSA-AES
+- [x] 3.3 Wayland client thread in `vncd`: connect, bind the protocols, reconnect after labwc restarts; verify against a running labwc
+- [x] 3.4 Resize through `wlr-randr` behind the same interface as `xrandr.rs`, with fallback restart; verify `/api/reset?w=1600&h=900` then `900x600` keeps an open terminal
+- [x] 3.5 Clipboard through data-control behind the interface of `xclip.rs`; verify desktop → `/api/clipboard` and browser → `wl-paste` and `wl-paste --primary` with `複製 copy`
 
 ## 4. WebRTC
 

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: State API
-`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"videoAvailable":bool,"webrtcAvailable":bool}}}`, where `videoAvailable` is true when `ffmpeg` was found on `PATH` at startup in an X11 flavor, and `webrtcAvailable` is true in the `labwc` flavor when the WebRTC UDP socket is bound. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video` SHALL be accepted and ignored.
+`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"videoAvailable":bool,"webrtcAvailable":bool}}}`, where `videoAvailable` is true when `ffmpeg` was found on `PATH` at startup in an X11 flavor, and `webrtcAvailable` is true in the `labwc` flavor when the WebRTC UDP socket is bound. In the `labwc` flavor with `VNC_PASSWORD` set, `config` SHALL also carry `vncUsername`, the desktop user's name, which the web client sends with the password so the credentials dialog asks only for the password. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video` SHALL be accepted and ignored.
 
 #### Scenario: Long polling
 - **WHEN** a client requests `/api/state?id=<current id>` and nothing changes
@@ -14,6 +14,10 @@
 #### Scenario: WebRTC flag
 - **WHEN** a client requests `/api/state?id=-1` from a `labwc` container
 - **THEN** `config.webrtcAvailable` is `true` and `config.videoAvailable` is `false`
+
+#### Scenario: Password-only login on labwc
+- **WHEN** a `labwc` container runs with `VNC_PASSWORD` and a browser opens the web client
+- **THEN** the credentials dialog shows only the password field, and the password alone connects
 
 ## ADDED Requirements
 

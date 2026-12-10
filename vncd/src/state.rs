@@ -15,6 +15,7 @@ use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
 use crate::supervisor::Supervisor;
+use crate::wlrandr;
 use crate::xagent::XAgent;
 use crate::xrandr;
 
@@ -43,11 +44,48 @@ impl Desktop for SupervisedDesktop {
         Box::pin(async move {
             let specs = programs::x_group(&self.cfg, res, self.password_file.as_deref());
             self.sup.restart_x_group(specs).await;
+            // labwc's headless output always starts at 1280x720.
+            if self.cfg.desktop.is_wayland()
+                && let Err(e) = resize_wayland(&self.cfg, res).await
+            {
+                warn!("cannot set the screen to {res}: {e:#}");
+            }
         })
     }
 
     fn resize(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, anyhow::Result<()>> {
-        Box::pin(resize_live(res))
+        if self.cfg.desktop.is_wayland() {
+            Box::pin(resize_wayland(&self.cfg, res))
+        } else {
+            Box::pin(resize_live(res))
+        }
+    }
+}
+
+async fn wlr_randr(cfg: &Config, args: &[String]) -> anyhow::Result<String> {
+    let mut cmd = Command::new("wlr-randr");
+    cmd.args(args)
+        .env("XDG_RUNTIME_DIR", cfg.runtime_dir())
+        .env("WAYLAND_DISPLAY", programs::WAYLAND_DISPLAY);
+    let (code, out) = procs::output(&mut cmd, XRANDR_TIMEOUT).await?;
+    if code != 0 {
+        anyhow::bail!("wlr-randr {} exited with {code}", args.join(" "));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+async fn query_output(cfg: &Config) -> anyhow::Result<wlrandr::Output> {
+    let text = wlr_randr(cfg, &["--json".to_string()]).await?;
+    wlrandr::parse(&text).ok_or_else(|| anyhow::anyhow!("cannot parse wlr-randr output: {text}"))
+}
+
+/// labwc applies a custom mode at once and keeps it; no retry is needed.
+async fn resize_wayland(cfg: &Config, res: Resolution) -> anyhow::Result<()> {
+    let output = query_output(cfg).await?;
+    wlr_randr(cfg, &wlrandr::plan(&output, res)).await?;
+    match query_output(cfg).await?.current {
+        Some(now) if now == res => Ok(()),
+        now => anyhow::bail!("the screen is {now:?} after resizing to {res}"),
     }
 }
 
@@ -110,6 +148,9 @@ pub struct StateConfig {
     pub size_changed_count: u32,
     /// ffmpeg is installed, so `?video` can play `/api/live.flv`.
     pub video_available: bool,
+    /// The user name wayvnc asks for, in the labwc flavor with a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vnc_username: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -174,6 +215,23 @@ impl AppState {
         now
     }
 
+    /// One health check. labwc's headless output starts at 1280x720 whenever
+    /// the supervisor restarts labwc, so a Wayland desktop that is healthy
+    /// again gets its size back. A reset in progress sets the size itself.
+    pub async fn health_tick(&self) {
+        let was = self.health.load(Ordering::SeqCst);
+        if !self.refresh_health() || was || !self.cfg.desktop.is_wayland() {
+            return;
+        }
+        let Ok(_guard) = self.restart_lock.try_lock() else {
+            return;
+        };
+        let res = *self.resolution.lock().unwrap();
+        if let Err(e) = self.desktop.resize(res).await {
+            warn!("cannot set the screen back to {res}: {e:#}");
+        }
+    }
+
     pub fn snapshot(&self) -> StateData {
         let res = *self.resolution.lock().unwrap();
         StateData {
@@ -184,6 +242,8 @@ impl AppState {
                 fixed_resolution: self.cfg.resolution.is_some(),
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
                 video_available: self.cfg.ffmpeg.is_some(),
+                vnc_username: (self.cfg.desktop.is_wayland() && self.cfg.vnc_password.is_some())
+                    .then(|| self.cfg.user.clone()),
             },
         }
     }
@@ -240,7 +300,7 @@ pub fn spawn_health_monitor(state: Arc<AppState>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
-            state.refresh_health();
+            state.health_tick().await;
         }
     });
 }

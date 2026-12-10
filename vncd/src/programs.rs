@@ -109,7 +109,7 @@ pub fn xvnc(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Prog
 pub fn desktop(cfg: &Config) -> Vec<ProgramSpec> {
     match cfg.desktop {
         Desktop::Gnome => gnome(cfg, Path::new(UBUNTU_XSESSION).exists()),
-        Desktop::Labwc => labwc(cfg),
+        Desktop::Labwc => labwc(cfg, None),
         Desktop::Xfce4 => {
             vec![
                 ProgramSpec::new("xfce4", strings(&["/usr/bin/startxfce4"]), 15)
@@ -198,8 +198,9 @@ fn wayland_program(cfg: &Config, name: &str, argv: &[&str], priority: i32) -> Pr
 /// neither a GPU nor input devices, plus what a session needs without systemd:
 /// a session bus, PipeWire with its session manager and PulseAudio server, and
 /// wayvnc on the VNC port once labwc's socket exists. `/api/reset` restarts
-/// only labwc and wayvnc.
-fn labwc(cfg: &Config) -> Vec<ProgramSpec> {
+/// only labwc and wayvnc. `wayvnc_config` holds the listening address and the
+/// credentials (see `setup`).
+fn labwc(cfg: &Config, wayvnc_config: Option<&Path>) -> Vec<ProgramSpec> {
     let rt = cfg.runtime_dir();
     let bus_socket = session_bus_socket(cfg);
     let bus_address = format!("--address=unix:path={}", bus_socket.display());
@@ -242,8 +243,14 @@ fn labwc(cfg: &Config) -> Vec<ProgramSpec> {
     ];
     labwc.x_group = true;
 
+    // VNC clients may not resize the screen; the size comes from vncd.
     let port = VNC_PORT.to_string();
-    let mut wayvnc = wayland_program(cfg, "wayvnc", &["/usr/bin/wayvnc", "0.0.0.0", &port], 16);
+    let conf = wayvnc_config.map(|p| p.display().to_string());
+    let args: Vec<&str> = match &conf {
+        Some(c) => vec!["/usr/bin/wayvnc", "--disable-resizing", "--config", c],
+        None => vec!["/usr/bin/wayvnc", "--disable-resizing", "0.0.0.0", &port],
+    };
+    let mut wayvnc = wayland_program(cfg, "wayvnc", &args, 16);
     wayvnc
         .env
         .push(("WAYLAND_DISPLAY".into(), WAYLAND_DISPLAY.into()));
@@ -254,9 +261,10 @@ fn labwc(cfg: &Config) -> Vec<ProgramSpec> {
 
 /// The display group in start order: Xvnc, then the desktop session; for a
 /// Wayland desktop, the session alone, which brings its own VNC server.
+/// `password_file` is Xvnc's password file, or wayvnc's config file.
 pub fn x_group(cfg: &Config, res: Resolution, password_file: Option<&Path>) -> Vec<ProgramSpec> {
     if cfg.desktop.is_wayland() {
-        return desktop(cfg);
+        return labwc(cfg, password_file);
     }
     let mut v = vec![xvnc(cfg, res, password_file)];
     v.extend(desktop(cfg));
@@ -451,6 +459,30 @@ mod tests {
     }
 
     #[test]
+    fn wayvnc_reads_its_config() {
+        let c = cfg(&[("VNCD_DESKTOP", "labwc")]);
+        let conf = Path::new("/tmp/runtime-root/wayvnc.config");
+        let g = x_group(
+            &c,
+            Resolution {
+                width: 1024,
+                height: 768,
+            },
+            Some(conf),
+        );
+        let wayvnc = g.iter().find(|p| p.name == "wayvnc").unwrap();
+        assert_eq!(
+            wayvnc.argv,
+            [
+                "/usr/bin/wayvnc",
+                "--disable-resizing",
+                "--config",
+                "/tmp/runtime-root/wayvnc.config"
+            ]
+        );
+    }
+
+    #[test]
     fn labwc_headless() {
         let c = cfg(&[("VNCD_DESKTOP", "labwc")]);
         let g = x_group(
@@ -475,7 +507,10 @@ mod tests {
             "labwc picks its own socket"
         );
         let wayvnc = g.iter().find(|p| p.name == "wayvnc").unwrap();
-        assert_eq!(wayvnc.argv, ["/usr/bin/wayvnc", "0.0.0.0", "5900"]);
+        assert_eq!(
+            wayvnc.argv,
+            ["/usr/bin/wayvnc", "--disable-resizing", "0.0.0.0", "5900"]
+        );
         assert_eq!(env(wayvnc, "WAYLAND_DISPLAY"), Some("wayland-0"));
         assert_eq!(labwc.user, None, "root desktop runs without privilege drop");
     }

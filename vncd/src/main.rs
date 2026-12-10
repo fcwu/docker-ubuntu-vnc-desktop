@@ -143,8 +143,9 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
     procs::start_reaper()?;
 
     let mut specs = programs::x_group(&cfg, cfg.initial_resolution(), password_file.as_deref());
-    let extra = conf_d::load_dir(&cfg.extra_program_dir);
-    for p in &extra {
+    let mut extra = conf_d::load_dir(&cfg.extra_program_dir);
+    for p in &mut extra {
+        programs::extra_program_env(&cfg, p);
         info!(
             "extra program {} from {}",
             p.name,

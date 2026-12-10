@@ -784,6 +784,16 @@ impl Drop for KillOnDrop {
 }
 
 async fn live_flv(State(ctx): State<Ctx>) -> Response {
+    if ctx.state.cfg.desktop.is_wayland() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": 503,
+                "errorMessage": "the labwc desktop streams over WebRTC, not /api/live.flv"
+            })),
+        )
+            .into_response();
+    }
     let Some(ffmpeg) = ctx.state.cfg.ffmpeg.clone() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1236,6 +1246,21 @@ mod tests {
         let (status, body) = get(&svc, "/api/live.flv", None).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("VIDEO=true"));
+    }
+
+    #[tokio::test]
+    async fn no_flv_video_on_labwc() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        std::fs::write(&ffmpeg, "").unwrap();
+        std::fs::set_permissions(&ffmpeg, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let path = dir.path().to_str().unwrap();
+        let (state, _fake, _d) = setup(&[("VNCD_DESKTOP", "labwc"), ("PATH", path)]);
+        assert!(state.cfg.ffmpeg.is_some());
+        let (status, body) = get(&app(state, None), "/api/live.flv", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("WebRTC"));
     }
 
     #[tokio::test]

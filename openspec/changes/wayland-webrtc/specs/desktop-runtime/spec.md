@@ -73,6 +73,17 @@ When the display server restarts, `vncd` SHALL reconnect within a few seconds.
 - **WHEN** the display server restarts and a desktop application then copies `重啟` to the clipboard
 - **THEN** clients of `/api/clipboard` receive `重啟`
 
+### Requirement: Extra supervised programs
+The runtime SHALL read `[program:<name>]` sections from `/etc/supervisor/conf.d/*.conf` and supervise each program with the keys `command`, `user`, `directory`, `environment`, `priority` and `autostart`. These programs SHALL get `DISPLAY=:1` in the X11 flavors, and `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` of the desktop user and Xwayland's `DISPLAY=:0` in the `labwc` flavor. Unknown keys SHALL be ignored with a warning.
+
+#### Scenario: Mounted program definition
+- **WHEN** a file `/etc/supervisor/conf.d/clock.conf` contains `[program:clock]` with `command=/usr/bin/xclock`
+- **THEN** an xclock window appears on the desktop and is restarted if it is closed
+
+#### Scenario: Extra program on labwc
+- **WHEN** the `labwc` image runs with a mounted `[program:term]` whose command is `foot`
+- **THEN** a foot window appears on the labwc desktop
+
 ## ADDED Requirements
 
 ### Requirement: Sound server

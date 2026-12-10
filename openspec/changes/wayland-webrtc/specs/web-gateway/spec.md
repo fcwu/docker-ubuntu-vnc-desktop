@@ -19,6 +19,25 @@
 - **WHEN** a `labwc` container runs with `VNC_PASSWORD` and a browser opens the web client
 - **THEN** the credentials dialog shows only the password field, and the password alone connects
 
+### Requirement: Video mode with sound
+`GET /api/live.flv` SHALL stream the screen as H.264 in FLV at 20 fps, with audio captured from the ALSA loopback device paired with `ALSADEV` (`hw:N,0` → `hw:N,1`, default `hw:2,1`) when `/dev/snd` exists. Opening the client with `?video` in the URL query or fragment SHALL play this stream instead of the VNC canvas while keyboard and mouse still go through VNC. The encoder SHALL stop when the client disconnects or stops reading the stream for 10 seconds. When ffmpeg is not installed, `/api/live.flv` SHALL return status 503 with a message naming the `VIDEO=true` build argument, and the client SHALL show the VNC view instead of the video. In the `labwc` flavor, which installs ffmpeg for WebRTC, `/api/live.flv` SHALL return status 503 with a message naming WebRTC.
+
+#### Scenario: Video without a sound device
+- **WHEN** `/api/live.flv` is requested on a container without `/dev/snd`
+- **THEN** the response is a `video/x-flv` stream that contains video only
+
+#### Scenario: Image without ffmpeg
+- **WHEN** a browser opens `/?video` on an image built without `VIDEO=true`
+- **THEN** the desktop is shown through VNC and `/api/live.flv` returns 503
+
+#### Scenario: Encoder cleanup
+- **WHEN** the browser tab playing the video is closed
+- **THEN** no ffmpeg process remains 15 seconds later
+
+#### Scenario: Video mode on labwc
+- **WHEN** `/api/live.flv` is requested in the `labwc` flavor
+- **THEN** the response is 503 and no ffmpeg is started
+
 ## ADDED Requirements
 
 ### Requirement: WebRTC streaming

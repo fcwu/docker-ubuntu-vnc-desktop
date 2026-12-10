@@ -2,9 +2,9 @@
 
 [![ci](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml)
 
-docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian desktop: Xfce, or GNOME with the Ubuntu look.
+docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian desktop: Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
 
-The container runs a single Rust program, `vncd`, as its entrypoint. It starts TigerVNC's Xvnc (the X server and VNC server) and the desktop, keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
+The container runs a single Rust program, `vncd`, as its entrypoint. It starts the VNC server and the desktop (TigerVNC's Xvnc for Xfce and GNOME, labwc and wayvnc for the Wayland desktop), keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 <!-- @import "[TOC]" {cmd="toc" depthFrom=2 depthTo=2 orderedList=false} -->
 
@@ -12,6 +12,7 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts T
 
 - [Quick Start](#quick-start)
 - [Environment variables](#environment-variables)
+- [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
@@ -47,7 +48,9 @@ The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu D
 
 <img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
 
-Every tag has a `-video` variant, e.g. `5.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
+The `labwc` flavor, a Wayland desktop streamed over WebRTC, is built on Ubuntu 26.04 only, as `<version>-ubuntu-26.04-labwc`; see [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc).
+
+Every `xfce4` and `gnome` tag has a `-video` variant, e.g. `5.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
 Every tag except `latest` starts with a release version. If `docker pull` reports `manifest unknown` for a tag such as `ubuntu-24.04-xfce4`, add a version: `5.0.0-ubuntu-24.04-xfce4`.
 
@@ -78,13 +81,34 @@ docker run -p 6080:80 -p 5900:5900 \
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
-| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1` |
+| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning in `labwc` |
 | `X11VNC_ARGS` | | Ignored since x11vnc was replaced by Xvnc; the container logs a warning. Use `XVNC_ARGS` |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
 | `AGENT_API` | `false` | `true` serves screenshots, input and the MCP endpoint for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `WEBRTC_PORT` | `8443` | `labwc` only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
+| `WEBRTC_HOST` | host of the page URL | `labwc` only: address browsers send the WebRTC stream to; see [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
 `PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
+
+## Wayland desktop with WebRTC
+
+The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
+
+```shell
+docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc
+```
+
+Browse http://127.0.0.1:6080/ and click the speaker button in the noVNC control bar to hear the desktop.
+
+<img src="screenshots/ubuntu-26.04-labwc.jpg" width=700/>
+
+- The stream uses one UDP port, `8443`, for every viewer. Publish it with `-p 8443:8443/udp`; to use another port, set `WEBRTC_PORT` and publish that one. If the browser cannot reach the port within 5 seconds, it shows the VNC picture instead, so the desktop still works.
+- The browser sends the stream to the host name of the page URL. Behind a reverse proxy that host is the proxy, which does not forward UDP: set `WEBRTC_HOST` to an address of the Docker host that browsers can reach, or publish the UDP port on the proxy machine. There is no TURN server, so networks that block UDP get the VNC picture.
+- Open the page with `?webrtc=0` to use VNC only.
+- With `VNC_PASSWORD` set, wayvnc asks VNC viewers for a user name as well: it is the desktop user, `root` unless `USER` is set. The web client fills it in and asks only for the password.
+- Live resize, the clipboard, typing with your own input method, file drop and the agent API work as in the other flavors. In `/api/windows` and the MCP `list_windows` tool, the window position and size are `null`, because Wayland does not tell other programs where windows are.
+- Video mode (`?video`, `/api/live.flv`) is not available; WebRTC replaces it.
 
 ## Running behind a reverse proxy
 
@@ -198,7 +222,7 @@ Following is the screen capture of these operations. Turn on your sound at the e
 
 ## Extra programs
 
-Programs in `[program:<name>]` sections of `/etc/supervisor/conf.d/*.conf` are started after the desktop and restarted when they exit. Supported keys: `command`, `user`, `directory`, `environment`, `priority`, `autostart`. `DISPLAY=:1` is set for them.
+Programs in `[program:<name>]` sections of `/etc/supervisor/conf.d/*.conf` are started after the desktop and restarted when they exit. Supported keys: `command`, `user`, `directory`, `environment`, `priority`, `autostart`. `DISPLAY=:1` is set for them; in the `labwc` flavor they get `WAYLAND_DISPLAY` and Xwayland's `DISPLAY=:0` instead.
 
 ```ini
 [program:clock]

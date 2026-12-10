@@ -175,6 +175,28 @@ pub fn session_bus_socket(cfg: &Config) -> PathBuf {
     cfg.runtime_dir().join("bus")
 }
 
+/// Xwayland's display in the labwc flavor: labwc starts Xwayland on the first
+/// free display, and the container has no other X server.
+pub const XWAYLAND_DISPLAY: &str = ":0";
+
+/// Point an extra program from conf.d at the desktop. It comes with
+/// `DISPLAY=:1`, which exists only in the X11 flavors; in labwc it gets
+/// labwc's Wayland socket and Xwayland's display instead.
+pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
+    if !cfg.desktop.is_wayland() {
+        return;
+    }
+    spec.env.retain(|(k, _)| k != "DISPLAY");
+    spec.env.extend([
+        ("DISPLAY".into(), XWAYLAND_DISPLAY.into()),
+        ("WAYLAND_DISPLAY".into(), WAYLAND_DISPLAY.into()),
+        (
+            "XDG_RUNTIME_DIR".into(),
+            cfg.runtime_dir().display().to_string(),
+        ),
+    ]);
+}
+
 /// Wayland socket that labwc creates.
 pub fn wayland_socket(cfg: &Config) -> PathBuf {
     cfg.runtime_dir().join(WAYLAND_DISPLAY)
@@ -282,6 +304,26 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         Config::from_lookup(|k| m.get(k).cloned()).unwrap()
+    }
+
+    #[test]
+    fn extra_programs_find_the_desktop() {
+        let extra = || {
+            let mut p = ProgramSpec::new("clock", strings(&["/usr/bin/xclock"]), 999);
+            p.env = vec![("DISPLAY".into(), ":1".into())];
+            p
+        };
+        let mut x = extra();
+        extra_program_env(&cfg(&[]), &mut x);
+        assert_eq!(x.env, [("DISPLAY".to_string(), ":1".to_string())]);
+
+        let mut w = extra();
+        extra_program_env(&cfg(&[("VNCD_DESKTOP", "labwc"), ("USER", "doro")]), &mut w);
+        let get = |k: &str| w.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("DISPLAY"), Some(":0"));
+        assert_eq!(get("WAYLAND_DISPLAY"), Some("wayland-0"));
+        assert_eq!(get("XDG_RUNTIME_DIR"), Some("/tmp/runtime-doro"));
+        assert_eq!(w.env.iter().filter(|(n, _)| n == "DISPLAY").count(), 1);
     }
 
     fn names(v: &[ProgramSpec]) -> Vec<&str> {

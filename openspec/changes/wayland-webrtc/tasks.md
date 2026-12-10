@@ -22,10 +22,10 @@
 
 ## 4. WebRTC
 
-- [ ] 4.1 `WEBRTC_PORT` and `WEBRTC_HOST` config; candidate address from the Host header; verify unit tests for IP literals, names, ports and overrides
-- [ ] 4.2 Shared UDP socket and peer routing with str0m, ICE-lite, send-only H.264 and Opus; verify unknown datagrams are dropped
-- [ ] 4.3 Capture loop with screencopy damage, at most 30 fps, feeding one ffmpeg H.264 encoder; Opus encoder from the sink monitor; start with the first peer, stop after the last; restart the video encoder on size change; verify no ffmpeg remains 15 s after the last peer
-- [ ] 4.4 `/api/webrtc` signaling WebSocket with auth, `RELATIVE_URL_ROOT`, `Sec-Fetch-Site` check and 404 on X11 flavors; `webrtcAvailable` in `api/state`; verify in-process tests
+- [x] 4.1 `WEBRTC_PORT` and `WEBRTC_HOST` config; candidate address from the Host header; verify unit tests for IP literals, names, ports and overrides
+- [x] 4.2 Shared UDP socket and peer routing with str0m, ICE-lite, send-only H.264 and Opus; verify unknown datagrams are dropped
+- [x] 4.3 Capture loop with screencopy damage, at most 30 fps, feeding one ffmpeg H.264 encoder; Opus encoder from the sink monitor; start with the first peer, stop after the last; restart the video encoder on size change; verify no ffmpeg remains 15 s after the last peer
+- [x] 4.4 `/api/webrtc` signaling WebSocket with auth, `RELATIVE_URL_ROOT`, `Sec-Fetch-Site` check and 404 on X11 flavors; `webrtcAvailable` in `api/state`; verify in-process tests
 - [ ] 4.5 Web client: peer connection, video over the noVNC canvas, sound toggle, 5 s fallback to VNC, retry on reconnect, `?webrtc=0`; verify in Chromium, Firefox and Safari
 
 ## 5. Agent

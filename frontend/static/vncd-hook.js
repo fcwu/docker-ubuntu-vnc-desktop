@@ -13,6 +13,12 @@
 //    input method commits is typed by vncd through /api/type.
 // 6. Fills in the user name that wayvnc (labwc flavor) asks for, so the
 //    credentials dialog shows only the password field.
+// 7. Shows the desktop over WebRTC when the server offers it (labwc
+//    flavor): a <video> lies on the noVNC canvas without taking input, and
+//    keyboard and mouse still go through VNC. A control bar button turns
+//    the sound on. Without a picture after 5 seconds, or when the
+//    connection drops, the video goes away and the VNC picture shows.
+//    ?webrtc=0 on the page keeps the VNC picture.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
@@ -45,6 +51,7 @@ setInterval(() => {
     installImeBridge(UI.rfb);
     UI.rfb.addEventListener('credentialsrequired', fillUsername);
   }
+  webrtcTick();
 }, 250);
 
 // ---------------------------------------------------------------------------
@@ -609,4 +616,190 @@ window.vncdIme = {
   get composing() { return ime.composing; },
   get queued() { return ime.queue.length; },
   get typed() { return ime.typed; },
+};
+
+// ---------------------------------------------------------------------------
+// WebRTC view
+
+const WEBRTC_FALLBACK_MS = 5000;
+
+function webrtcOptedOut() {
+  for (const w of [window, window.parent]) {
+    try {
+      const q = new URLSearchParams(w.location.search);
+      const h = new URLSearchParams(w.location.hash.split('?')[1] || '');
+      if (q.get('webrtc') === '0' || h.get('webrtc') === '0') return true;
+    } catch (e) {
+      // another origin
+    }
+  }
+  return false;
+}
+
+const rtcStyle = document.createElement('style');
+rtcStyle.textContent = `
+#vncd_webrtc_video {
+  position: fixed; display: none; pointer-events: none; z-index: 1;
+  object-fit: fill; background: #000;
+}
+:root:not(.noVNC_connected) #vncd_sound_button { display: none; }
+`;
+document.head.appendChild(rtcStyle);
+
+const rtcVideo = document.createElement('video');
+rtcVideo.id = 'vncd_webrtc_video';
+rtcVideo.muted = true;
+rtcVideo.autoplay = true;
+rtcVideo.playsInline = true;
+document.body.appendChild(rtcVideo);
+
+let rtc = null;          // the running session
+let rtcRfb = null;       // the VNC connection WebRTC was tried for
+let soundButton = null;
+
+function addSoundButton() {
+  const anchor = document.getElementById('vncd_resize_button') ||
+    document.getElementById('noVNC_fullscreen_button');
+  if (!anchor) return;
+  const b = document.createElement('input');
+  b.type = 'image';
+  b.id = 'vncd_sound_button';
+  b.className = 'noVNC_button noVNC_hidden';
+  b.addEventListener('click', () => {
+    rtcVideo.muted = !rtcVideo.muted;
+    if (!rtcVideo.muted) rtcVideo.play().catch(() => {});
+    updateSoundButton();
+    if (UI.rfb && typeof UI.rfb.focus === 'function') UI.rfb.focus();
+  });
+  anchor.after(b);
+  soundButton = b;
+  updateSoundButton();
+}
+
+function updateSoundButton() {
+  if (!soundButton) return;
+  soundButton.classList.toggle('noVNC_hidden', !(rtc && rtc.shown));
+  soundButton.src = rtcVideo.muted ? '../vncd-sound-off.svg' : '../vncd-sound.svg';
+  soundButton.alt = rtcVideo.muted ? _('Turn sound on') : _('Turn sound off');
+  soundButton.title = soundButton.alt;
+}
+
+addSoundButton();
+
+function webrtcTick() {
+  const rfb = UI.rfb;
+  if (rtc && (rtc.rfb !== rfb || current() !== 'connected')) {
+    stopWebRtc(rtc);
+  }
+  if (rtc && rtc.shown) placeVideo(rfb);
+  // One try per VNC connection; a reconnect tries again.
+  if (!rtc && rfb && rfb !== rtcRfb && current() === 'connected') {
+    rtcRfb = rfb;
+    if (!webrtcOptedOut()) startWebRtc(rfb);
+  }
+}
+
+// Keep the video exactly on the canvas, which noVNC moves and scales.
+function placeVideo(rfb) {
+  const canvas = rfb && rfb._canvas;
+  if (!canvas) return;
+  const r = canvas.getBoundingClientRect();
+  const st = rtcVideo.style;
+  st.left = r.left + 'px';
+  st.top = r.top + 'px';
+  st.width = r.width + 'px';
+  st.height = r.height + 'px';
+}
+
+async function webrtcAvailable() {
+  try {
+    const url = new URL('../../api/state', location.href);
+    url.username = '';
+    url.password = '';
+    url.search = 'id=-1';
+    const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' });
+    return !!(await res.json()).data.config.webrtcAvailable;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function startWebRtc(rfb) {
+  if (!(await webrtcAvailable()) || !window.RTCPeerConnection) return;
+  if (UI.rfb !== rfb || rtc) return;
+  const url = new URL('../../api/webrtc', location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const pc = new RTCPeerConnection();
+  const session = { rfb, pc, ws: new WebSocket(url.toString()), shown: false, timer: null };
+  rtc = session;
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.addTransceiver('audio', { direction: 'recvonly' });
+  const stream = new MediaStream();
+  pc.ontrack = (e) => {
+    stream.addTrack(e.track);
+    rtcVideo.srcObject = stream;
+  };
+  pc.onconnectionstatechange = () => {
+    if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+      stopWebRtc(session, 'WebRTC connection ' + pc.connectionState);
+    }
+  };
+  session.timer = setTimeout(() => {
+    if (!session.shown) {
+      stopWebRtc(session, 'no WebRTC picture after ' + WEBRTC_FALLBACK_MS / 1000 +
+        ' s; is the UDP port published? Showing the VNC picture');
+    }
+  }, WEBRTC_FALLBACK_MS);
+  session.ws.onopen = async () => {
+    await pc.setLocalDescription(await pc.createOffer());
+    session.ws.send(JSON.stringify(pc.localDescription));
+  };
+  session.ws.onmessage = async (e) => {
+    let m;
+    try {
+      m = JSON.parse(e.data);
+    } catch (err) {
+      return;
+    }
+    if (m.error) {
+      stopWebRtc(session, 'WebRTC: ' + m.error);
+      return;
+    }
+    try {
+      await pc.setRemoteDescription(m);
+    } catch (err) {
+      stopWebRtc(session, 'WebRTC: ' + err);
+    }
+  };
+  session.ws.onclose = () => stopWebRtc(session);
+  // Show the video once it has a picture.
+  const onFrame = () => {
+    if (rtc !== session || session.shown) return;
+    session.shown = true;
+    clearTimeout(session.timer);
+    placeVideo(rfb);
+    rtcVideo.style.display = 'block';
+    updateSoundButton();
+  };
+  rtcVideo.onplaying = onFrame;
+  rtcVideo.play().catch(() => {});
+}
+
+function stopWebRtc(session, reason) {
+  if (rtc !== session) return;
+  rtc = null;
+  if (reason) console.warn(reason);
+  clearTimeout(session.timer);
+  rtcVideo.style.display = 'none';
+  rtcVideo.onplaying = null;
+  rtcVideo.srcObject = null;
+  try { session.pc.close(); } catch (e) { /* closed */ }
+  try { session.ws.close(); } catch (e) { /* closed */ }
+  updateSoundButton();
+}
+
+// Exposed for automated checks.
+window.vncdWebRtc = {
+  get state() { return rtc ? (rtc.shown ? 'playing' : 'connecting') : 'off'; },
+  get pc() { return rtc && rtc.pc; },
 };

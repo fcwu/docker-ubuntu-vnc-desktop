@@ -13,6 +13,7 @@ mod state;
 mod supervisor;
 mod upload;
 mod web;
+mod webrtc;
 mod wlclip;
 mod wlrandr;
 mod xagent;
@@ -109,6 +110,31 @@ fn run() -> Result<()> {
     rt.block_on(serve(cfg, password_file))
 }
 
+/// Bind the WebRTC port and run capture and encoders while peers watch.
+/// Without it the desktop still works over VNC.
+fn start_webrtc(cfg: &Config, state: &Arc<AppState>) {
+    let Some(ffmpeg) = cfg.ffmpeg.clone() else {
+        warn!("WebRTC is off: ffmpeg is not installed");
+        return;
+    };
+    match webrtc::WebRtc::bind(cfg.webrtc_port) {
+        Ok(w) => {
+            info!("WebRTC on UDP port {}", w.port());
+            webrtc::media::spawn(
+                w.clone(),
+                webrtc::media::Settings {
+                    ffmpeg,
+                    wayland_socket: programs::wayland_socket(cfg),
+                    runtime_dir: cfg.runtime_dir(),
+                    user: cfg.user.clone(),
+                },
+            );
+            state.set_webrtc(w);
+        }
+        Err(e) => warn!("WebRTC is off, the desktop shows through VNC only: {e:#}"),
+    }
+}
+
 async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result<()> {
     procs::become_subreaper();
     procs::start_reaper()?;
@@ -139,6 +165,7 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
     start_listeners(&cfg, state.clone()).await?;
     sup.start_all().await;
     if cfg.desktop.is_wayland() {
+        start_webrtc(&cfg, &state);
         // The Wayland socket exists once start_all returns.
         wlclip::spawn(state.clipboard.clone(), programs::wayland_socket(&cfg));
         let res = cfg.initial_resolution();

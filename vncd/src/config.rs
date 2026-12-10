@@ -105,6 +105,10 @@ pub struct Config {
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
     pub http_port: u16,
+    /// UDP port shared by every WebRTC peer (labwc flavor).
+    pub webrtc_port: u16,
+    /// Address put in the ICE candidate instead of the request's host.
+    pub webrtc_host: Option<String>,
     /// `SSL_PORT` was set. Built-in HTTPS was removed; it only triggers
     /// a startup warning.
     pub ssl_port_set: bool,
@@ -171,6 +175,10 @@ impl Config {
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
             http_port: port("HTTP_PORT")?.unwrap_or(80),
+            webrtc_port: port("WEBRTC_PORT")?.unwrap_or(8443),
+            webrtc_host: get("WEBRTC_HOST")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             ssl_port_set: get("SSL_PORT").is_some(),
             http_password: get("HTTP_PASSWORD"),
             relative_url_root,
@@ -328,6 +336,19 @@ mod tests {
                 .ignored_xvnc_args_warning(),
             None
         );
+    }
+
+    #[test]
+    fn webrtc_settings() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.webrtc_port, 8443);
+        assert_eq!(c.webrtc_host, None);
+        let c = cfg(&[("WEBRTC_PORT", "9000"), ("WEBRTC_HOST", " desk.example ")]).unwrap();
+        assert_eq!(c.webrtc_port, 9000);
+        assert_eq!(c.webrtc_host.as_deref(), Some("desk.example"));
+        assert_eq!(cfg(&[("WEBRTC_HOST", "")]).unwrap().webrtc_host, None);
+        let e = cfg(&[("WEBRTC_PORT", "udp")]).unwrap_err().to_string();
+        assert!(e.contains("WEBRTC_PORT"), "{e}");
     }
 
     #[test]

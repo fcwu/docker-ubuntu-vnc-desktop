@@ -20,7 +20,7 @@ subtle = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util", "make"] }
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing = "0.1"
 x11rb = { version = "0.13", features = ["xfixes", "xtest"] }
 png = "0.18"

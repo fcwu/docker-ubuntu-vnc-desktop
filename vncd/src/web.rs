@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tower::{Layer, ServiceExt as _};
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{info, warn};
 
 use crate::agent::{self, Bounds, InputRequest};
@@ -128,7 +129,13 @@ pub fn app(
     let ctx = Ctx {
         state: state.clone(),
     };
-    let frontend = ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true);
+    // no-cache makes browsers check Last-Modified, so an upgraded image's
+    // pages and scripts take effect on the next load.
+    let frontend = SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    )
+    .layer(ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true));
     let agent_routes = Router::new()
         .route("/api/screenshot", get(api_screenshot))
         .route("/api/input", post(api_input))
@@ -1012,6 +1019,18 @@ mod tests {
             get(&svc, "/approot/api/health", None).await,
             (StatusCode::OK, "success".into())
         );
+    }
+
+    #[tokio::test]
+    async fn static_files_are_revalidated() {
+        // Without Cache-Control a browser keeps the noVNC hook of an older
+        // image after an upgrade.
+        let (state, _, _d) = setup(&[]);
+        let res = app(state, None)
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
     }
 
     #[tokio::test]

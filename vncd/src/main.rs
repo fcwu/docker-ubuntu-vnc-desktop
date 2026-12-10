@@ -11,6 +11,7 @@ mod programs;
 mod setup;
 mod state;
 mod supervisor;
+mod upload;
 mod web;
 mod xagent;
 mod xclip;

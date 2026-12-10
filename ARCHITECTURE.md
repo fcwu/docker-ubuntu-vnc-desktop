@@ -42,6 +42,10 @@ The clipboard bypasses RFB: the channel predates Xvnc, when x11vnc dropped the t
 
 Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
 
+## File upload
+
+The injected module also handles files dropped onto the VNC view: drag events go to the iframe under the pointer. It posts each file to `api/upload` with `XMLHttpRequest` for upload progress. `vncd` streams the body into a hidden temporary file in the home directory, gives it to the desktop user, then hard-links it to the first free name (`name`, `name (1).ext`, ...); `link` fails on an existing name, so nothing is overwritten and a partial upload never appears under its real name. The endpoint has no body limit. It answers 415 unless the content type is `application/octet-stream` and 403 when `Sec-Fetch-Site` marks the request as cross-site, so a page on another site cannot upload through the user's browser.
+
 ## HTTP API
 
 | Path | Response |
@@ -52,6 +56,7 @@ Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=
 | `resize` | Resets `sizeChangedCount` and redirects to the client |
 | `api/live.flv` | FLV stream of the screen |
 | `api/clipboard` | WebSocket: `{"text","initial"}` from the desktop, `{"text"}` to it |
+| `api/upload?name=N` | POST, body `application/octet-stream`: stores the file in the desktop user's home, `{"code":200,"data":{"name"}}` |
 | `websockify` | WebSocket bridge to the VNC server |
 | `api/screenshot?max_width=W&max_height=H` | PNG of the screen, scaled down to fit; `X-Screen-Width`/`X-Screen-Height` (agent API) |
 | `api/input` | POST `{"actions":[...]}`: pointer, keys and text through XTEST (agent API) |

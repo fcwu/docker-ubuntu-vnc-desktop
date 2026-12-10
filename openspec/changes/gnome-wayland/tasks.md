@@ -13,7 +13,7 @@ Each spike runs in an `ubuntu:26.04` container with GNOME Shell started as in de
 ## 2. Image
 
 - [x] 2.1 Take the Wayland branch for `FLAVOR=gnome` on Ubuntu 26.04 and later in `docker/install-packages.sh`: GNOME Shell with the Ubuntu session, dock and desktop icons extensions, Yaru, gnome-terminal, Files, Xwayland, PipeWire, WirePlumber, pipewire-pulse, ffmpeg, no X11 packages; verify `which gnome-shell Xwayland ffmpeg Xvnc wayvnc` in the built image matches the spec
-- [ ] 2.2 Fail `FLAVOR=gnome` on bases other than `ubuntu:24.04`, `ubuntu:26.04` and `debian:13` with a message naming them; verify with `BASE_IMAGE=ubuntu:22.04`
+- [x] 2.2 Fail `FLAVOR=gnome` on bases other than `ubuntu:24.04`, `ubuntu:26.04` and `debian:13` with a message naming them; verify with `BASE_IMAGE=ubuntu:22.04`
 - [x] 2.3 Add the gschema overrides for one workspace, dock favorites, lock screen and idle blank off on Wayland; verify with `gsettings get` as the desktop user
 - [x] 2.4 Drop or deactivate the background services chosen in 1.7; verify idle memory against the number recorded there
 - [x] 2.5 Install `gstreamer1.0-tools` and `gstreamer1.0-pipewire` for the capture path from 1.2; verify the image builds for amd64 and arm64 and `gst-inspect-1.0 pipewiresrc` finds the element

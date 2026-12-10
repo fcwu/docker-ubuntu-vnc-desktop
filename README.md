@@ -213,6 +213,14 @@ claude mcp add --transport http desktop http://localhost:6080/api/mcp \
   --header "Authorization: Basic $(printf root:secret | base64)"
 ```
 
+Then ask Claude in plain words. Some things to try:
+
+- "Take a screenshot of the desktop and tell me what is open."
+- "Open a terminal, run `uname -a` and `df -h /`, and tell me the output."
+- "Open Chromium, go to https://example.com, scroll to the bottom and tell me the link text."
+- "Drag the Chromium window to the bottom right of the screen."
+- "Open http://host.docker.internal:3000 in Chromium, sign up with a test account and tell me if any page looks broken." (`host.docker.internal` is the Docker host; on Linux add `--add-host host.docker.internal:host-gateway` to `docker run`.)
+
 The MCP tools are `screenshot`, `click`, `move`, `drag`, `scroll`, `key`, `type` and `list_windows`. The same operations as plain HTTP:
 
 ```shell

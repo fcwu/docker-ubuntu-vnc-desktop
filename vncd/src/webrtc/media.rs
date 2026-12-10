@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use super::capture::{Capture, Frame};
 use super::{WebRtc, encoder, h264, ogg};
+use crate::gnome::screen::Screen;
 use crate::procs::{self, Identity};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
@@ -32,9 +33,17 @@ const TAIL_FRAMES: u8 = 2;
 /// At most one encoder restart for keyframes in this time.
 const KEYFRAME_GAP: Duration = Duration::from_millis(500);
 
+/// Where the pictures come from.
+pub enum Source {
+    /// labwc's Wayland socket, read with wlr-screencopy.
+    Wlr(PathBuf),
+    /// GNOME Shell's screen cast.
+    Screen(Arc<Screen>),
+}
+
 pub struct Settings {
     pub ffmpeg: PathBuf,
-    pub wayland_socket: PathBuf,
+    pub source: Source,
     pub runtime_dir: PathBuf,
     pub user: String,
 }
@@ -70,7 +79,14 @@ pub fn spawn(webrtc: Arc<WebRtc>, settings: Settings) {
 fn video_loop(webrtc: &Arc<WebRtc>, s: &Settings, stop: &AtomicBool) {
     let mut failing = false;
     while !stop.load(Ordering::SeqCst) {
-        match Capture::connect(&s.wayland_socket) {
+        let cap: Result<Box<dyn Grab>> = match &s.source {
+            Source::Wlr(socket) => Capture::connect(socket).map(|c| Box::new(c) as Box<dyn Grab>),
+            Source::Screen(screen) => Ok(Box::new(ScreenGrab {
+                screen: screen.clone(),
+                seq: 0,
+            })),
+        };
+        match cap {
             Ok(cap) => {
                 failing = false;
                 if let Err(e) = stream(webrtc, s, stop, cap) {
@@ -87,7 +103,51 @@ fn video_loop(webrtc: &Arc<WebRtc>, s: &Settings, stop: &AtomicBool) {
     }
 }
 
-fn stream(webrtc: &Arc<WebRtc>, s: &Settings, stop: &AtomicBool, mut cap: Capture) -> Result<()> {
+/// A source of frames: with `damage`, the next changed picture or `None`
+/// at `deadline`; without, the current picture.
+trait Grab {
+    fn grab(&mut self, damage: bool, deadline: Instant) -> Result<Option<Frame>>;
+}
+
+impl Grab for Capture {
+    fn grab(&mut self, damage: bool, deadline: Instant) -> Result<Option<Frame>> {
+        Capture::grab(self, damage, deadline)
+    }
+}
+
+struct ScreenGrab {
+    screen: Arc<Screen>,
+    seq: u64,
+}
+
+impl Grab for ScreenGrab {
+    fn grab(&mut self, damage: bool, deadline: Instant) -> Result<Option<Frame>> {
+        let next = match (damage, self.screen.latest()) {
+            (false, Some(latest)) => Some(latest),
+            _ => self.screen.wait_after(self.seq, deadline),
+        };
+        let Some((seq, f)) = next else {
+            if damage {
+                return Ok(None);
+            }
+            anyhow::bail!("GNOME Shell sent no screen picture");
+        };
+        self.seq = seq;
+        Ok(Some(Frame {
+            width: f.width,
+            height: f.height,
+            pix_fmt: f.pix_fmt,
+            data: f.data.clone(),
+        }))
+    }
+}
+
+fn stream(
+    webrtc: &Arc<WebRtc>,
+    s: &Settings,
+    stop: &AtomicBool,
+    mut cap: Box<dyn Grab>,
+) -> Result<()> {
     let mut enc: Option<VideoEncoder> = None;
     let mut last: Option<Frame> = None;
     let mut last_restart = Instant::now() - KEYFRAME_GAP;

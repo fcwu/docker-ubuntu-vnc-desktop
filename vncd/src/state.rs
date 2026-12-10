@@ -17,7 +17,7 @@ use crate::programs;
 use crate::supervisor::Supervisor;
 use crate::webrtc::WebRtc;
 use crate::wlrandr;
-use crate::xagent::XAgent;
+
 use crate::xrandr;
 
 /// Abstraction over process control so the HTTP layer can be tested
@@ -34,6 +34,8 @@ pub struct SupervisedDesktop {
     pub cfg: Config,
     pub sup: Arc<Supervisor>,
     pub password_file: Option<PathBuf>,
+    /// The remote desktop session in GNOME on Wayland.
+    pub gnome: Option<Arc<crate::gnome::Gnome>>,
 }
 
 impl Desktop for SupervisedDesktop {
@@ -47,7 +49,7 @@ impl Desktop for SupervisedDesktop {
             self.sup.restart_x_group(specs).await;
             // labwc's headless output always starts at 1280x720.
             if self.cfg.desktop.is_wayland()
-                && let Err(e) = resize_wayland(&self.cfg, res).await
+                && let Err(e) = self.resize(res).await
             {
                 warn!("cannot set the screen to {res}: {e:#}");
             }
@@ -55,10 +57,10 @@ impl Desktop for SupervisedDesktop {
     }
 
     fn resize(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, anyhow::Result<()>> {
-        if self.cfg.desktop.is_wayland() {
-            Box::pin(resize_wayland(&self.cfg, res))
-        } else {
-            Box::pin(resize_live(res))
+        match (&self.gnome, self.cfg.desktop.is_wayland()) {
+            (Some(g), _) => Box::pin(g.resize(res)),
+            (None, true) => Box::pin(resize_wayland(&self.cfg, res)),
+            (None, false) => Box::pin(resize_live(res)),
         }
     }
 }
@@ -156,7 +158,7 @@ pub struct StateConfig {
     /// ffmpeg is installed in an X11 flavor, so `?video` can play
     /// `/api/live.flv`.
     pub video_available: bool,
-    /// The labwc flavor streams over WebRTC (`/api/webrtc`).
+    /// The Wayland desktops stream over WebRTC (`/api/webrtc`).
     pub webrtc_available: bool,
     /// The user name wayvnc asks for, in the labwc flavor with a password.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,17 +179,28 @@ pub enum ResetOutcome {
 }
 
 impl AppState {
+    #[cfg(test)]
     pub fn new(cfg: Config, desktop: Arc<dyn Desktop>) -> Arc<Self> {
-        Self::with_agent(cfg, desktop, Arc::new(XAgent::default()))
+        Self::with_agent(cfg, desktop, Arc::new(crate::xagent::XAgent::default()))
     }
 
+    #[cfg(test)]
     pub fn with_agent(cfg: Config, desktop: Arc<dyn Desktop>, agent: Arc<dyn Agent>) -> Arc<Self> {
+        Self::with_parts(cfg, desktop, agent, ClipboardHub::new())
+    }
+
+    pub fn with_parts(
+        cfg: Config,
+        desktop: Arc<dyn Desktop>,
+        agent: Arc<dyn Agent>,
+        clipboard: Arc<ClipboardHub>,
+    ) -> Arc<Self> {
         let (event, _) = watch::channel(0);
         Arc::new(Self {
             resolution: Mutex::new(cfg.initial_resolution()),
             cfg,
             desktop,
-            clipboard: ClipboardHub::new(),
+            clipboard,
             agent,
             webrtc: std::sync::OnceLock::new(),
             event,
@@ -284,8 +297,9 @@ impl AppState {
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
                 video_available: self.cfg.ffmpeg.is_some() && !self.cfg.desktop.is_wayland(),
                 webrtc_available: self.webrtc().is_some(),
-                vnc_username: (self.cfg.desktop.is_wayland() && self.cfg.vnc_password.is_some())
-                    .then(|| self.cfg.user.clone()),
+                vnc_username: (self.cfg.desktop == crate::config::Desktop::Labwc
+                    && self.cfg.vnc_password.is_some())
+                .then(|| self.cfg.user.clone()),
             },
         }
     }

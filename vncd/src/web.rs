@@ -796,7 +796,7 @@ async fn live_flv(State(ctx): State<Ctx>) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "code": 503,
-                "errorMessage": "the labwc desktop streams over WebRTC, not /api/live.flv"
+                "errorMessage": "this desktop streams over WebRTC, not /api/live.flv"
             })),
         )
             .into_response();

@@ -25,7 +25,7 @@ If applicable, add screenshots to help explain your problem.
 
 **Versions (please complete the following information):**
  - OS: [e.g. Ubuntu 18.04]
- - image tag [e.g. 4.0.0-ubuntu-24.04-xfce4]
+ - image tag [e.g. 5.0.0-ubuntu-24.04-xfce4]
 
 **Additional context**
 Add any other context about the problem here.

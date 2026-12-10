@@ -134,8 +134,12 @@ pub fn app(
         .route("/api/windows", get(api_windows))
         .route("/api/mcp", post(api_mcp).get(mcp_get))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), agent_guard));
+    let type_route = Router::new()
+        .route("/api/type", post(api_type))
+        .route_layer(middleware::from_fn(type_guard));
     let mut router = Router::new()
         .merge(agent_routes)
+        .merge(type_route)
         .route("/api/state", get(api_state))
         .route("/api/health", get(api_health))
         .route("/api/reset", get(api_reset))
@@ -386,6 +390,70 @@ async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response 
         Ok(()) => Json(json!({ "code": 200 })).into_response(),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
+}
+
+/// Refuse requests the browser marks as coming from another site and bodies
+/// that are not JSON. `Origin` is not compared with `Host`, which reverse
+/// proxies often rewrite.
+async fn type_guard(req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let fetch_site = h.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if fetch_site.is_some_and(|s| s != "same-origin" && s != "none") {
+        warn!("type api: refusing a {fetch_site:?} request");
+        return (StatusCode::FORBIDDEN, "cross-site request").into_response();
+    }
+    let json = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+/// Most characters one `/api/type` request may hold.
+const MAX_TYPE_CHARS: usize = 4096;
+
+#[derive(Deserialize)]
+struct TypeRequest {
+    text: String,
+}
+
+/// Type text from the web client's input method bridge. Served without
+/// `AGENT_API`: it can do no more than the VNC connection behind the same
+/// password.
+async fn api_type(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req: TypeRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
+    };
+    if req.text.chars().count() > MAX_TYPE_CHARS {
+        let e = anyhow::anyhow!("text holds more than {MAX_TYPE_CHARS} characters");
+        return api_error(StatusCode::BAD_REQUEST, &e);
+    }
+    let syms = match req
+        .text
+        .chars()
+        .map(agent::char_keysym)
+        .collect::<anyhow::Result<Vec<_>>>()
+    {
+        Ok(s) => s,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
+    };
+    if !syms.is_empty() {
+        let agent = ctx.state.agent.clone();
+        let steps = [agent::Step::Text(syms)];
+        if let Err(e) = blocking(move || agent.run(&steps)).await {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+    }
+    Json(json!({ "code": 200 })).into_response()
 }
 
 async fn api_windows(State(ctx): State<Ctx>) -> Response {
@@ -1291,6 +1359,90 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(agent.steps.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn type_api() {
+        // Served without AGENT_API, behind the password and URL root.
+        let (svc, agent, _d) =
+            agent_setup(&[("HTTP_PASSWORD", "pw"), ("RELATIVE_URL_ROOT", "approot")]);
+        let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
+        let auth = format!("Basic {enc}");
+        let auth = ("authorization", auth.as_str());
+        let url = "/approot/api/type";
+        let body = r#"{"text":"中a"}"#;
+        assert_eq!(
+            send(&svc, "POST", url, &[JSON], body).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        for site in ["cross-site", "same-site"] {
+            assert_eq!(
+                send(
+                    &svc,
+                    "POST",
+                    url,
+                    &[JSON, auth, ("sec-fetch-site", site)],
+                    body
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN,
+                "{site}"
+            );
+        }
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                url,
+                &[auth, ("content-type", "text/plain")],
+                body
+            )
+            .await
+            .0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let long = json!({ "text": "字".repeat(4097) }).to_string();
+        for bad in ["{", r#"{"txt":"a"}"#, r#"{"text":1}"#, long.as_str()] {
+            assert_eq!(
+                send(&svc, "POST", url, &[JSON, auth], bad).await.0,
+                StatusCode::BAD_REQUEST,
+                "{bad:.20}"
+            );
+        }
+        assert!(agent.steps.lock().unwrap().is_empty());
+        let (status, _, b) = send(
+            &svc,
+            "POST",
+            url,
+            // Behind a reverse proxy Host may differ from Origin.
+            &[
+                JSON,
+                auth,
+                ("origin", "https://desk.example"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&b)["code"], 200);
+        assert_eq!(
+            *agent.steps.lock().unwrap(),
+            vec![agent::Step::Text(vec![0x0100_4e2d, 0x61])]
+        );
+        let max = json!({ "text": "字".repeat(4096) }).to_string();
+        assert_eq!(
+            send(&svc, "POST", url, &[JSON, auth], &max).await.0,
+            StatusCode::OK
+        );
+        // The agent API itself stays off.
+        assert_eq!(
+            send(&svc, "POST", "/approot/api/input", &[JSON, auth], "{}")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@
 browser ──HTTP/WS──▶ vncd :80 / :6081   (plain HTTP; TLS ends at a reverse proxy in front)
                       ├─ static files  /usr/local/lib/web/frontend
                       ├─ /websockify   ──TCP──▶ Xvnc :5900 (X server :1 and VNC server)
-                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard
+                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard, type
                       └─ supervisor    Xvnc, desktop session, conf.d programs
 vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ```
@@ -40,6 +40,8 @@ On load the client polls `api/state`. Unless `RESOLUTION` is set, the first poll
 
 The clipboard bypasses RFB: the channel predates Xvnc, when x11vnc dropped the text noVNC sends with the Extended Clipboard extension and sent desktop text as Latin-1. The same injected module talks to `api/clipboard` instead. In `vncd` a thread connected to `:1` with x11rb watches `CLIPBOARD` through XFIXES, reads it as `UTF8_STRING` and publishes it; text from a browser makes `vncd` the owner of `CLIPBOARD` and `PRIMARY`. The client writes desktop text to the browser clipboard and reads the browser clipboard when the VNC view gains focus (async Clipboard API, secure contexts only), and the noVNC clipboard panel uses the same channel.
 
+Typing with the browser's input method also bypasses RFB. The injected module moves noVNC's `Keyboard` from the canvas to a transparent text field, because a browser starts its input method only in an editable element. Keys outside a composition reach noVNC's handlers unchanged; composing keys (`isComposing` or `keyCode` 229) are left to the browser, which shows the composition in the field at the last pointer position. Committed text goes to `api/type`, and key events wait until it has been typed so the order holds. Unicode keysyms over RFB would not work: Xvnc binds each unknown keysym to a free keycode for good and fails once a few dozen are taken. The bridge is not installed on touch devices, where noVNC's own keyboard field takes the input.
+
 Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
 
 ## File upload
@@ -57,13 +59,14 @@ The injected module also handles files dropped onto the VNC view: drag events go
 | `api/live.flv` | FLV stream of the screen |
 | `api/clipboard` | WebSocket: `{"text","initial"}` from the desktop, `{"text"}` to it |
 | `api/upload?name=N` | POST, body `application/octet-stream`: stores the file in the desktop user's home, `{"code":200,"data":{"name"}}` |
+| `api/type` | POST `{"text"}`, at most 4096 characters: typed into the focused window through XTEST, `{"code":200}` when done |
 | `websockify` | WebSocket bridge to the VNC server |
 | `api/screenshot?max_width=W&max_height=H` | PNG of the screen, scaled down to fit; `X-Screen-Width`/`X-Screen-Height` (agent API) |
 | `api/input` | POST `{"actions":[...]}`: pointer, keys and text through XTEST (agent API) |
 | `api/windows` | `{"code":200,"data":{"active","windows":[{"id","title","class","x","y","width","height"}]}}` (agent API) |
 | `api/mcp` | MCP Streamable HTTP endpoint without sessions, tools for the same operations (agent API) |
 
-The agent API paths answer 404 unless `AGENT_API=true`, refuse requests whose `Origin` is another site (403) and POST bodies that are not `application/json` (415).
+The agent API paths answer 404 unless `AGENT_API=true`, refuse requests whose `Origin` is another site (403) and POST bodies that are not `application/json` (415). `api/type` is always served; like `api/upload` it refuses requests whose `Sec-Fetch-Site` is not `same-origin` or `none` (403), so it works behind a proxy that rewrites `Host`, and bodies that are not `application/json` (415).
 
 All paths are also served under `/RELATIVE_URL_ROOT/`, and any path ending in `/websockify` reaches the bridge.
 

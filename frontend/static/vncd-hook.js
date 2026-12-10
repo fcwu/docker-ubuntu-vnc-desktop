@@ -8,11 +8,15 @@
 //    makes the parent page resize the screen with /api/reset.
 // 4. Uploads files dropped from the local file manager into the desktop
 //    user's home directory with /api/upload.
+// 5. Lets the browser's input method type into the desktop: noVNC's
+//    keyboard listens on a text field instead of the canvas, and text the
+//    input method commits is typed by vncd through /api/type.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
 import UI from './novnc/app/ui.js';
 import _ from './novnc/app/localization.js';
+import { isTouchDevice } from './novnc/core/util/browser.js';
 
 let last = null;
 let lastRfb = null;
@@ -36,6 +40,7 @@ setInterval(() => {
   if (UI.rfb && UI.rfb !== lastRfb) {
     lastRfb = UI.rfb;
     detachRfbClipboard(UI.rfb);
+    installImeBridge(UI.rfb);
   }
 }, 250);
 
@@ -381,6 +386,182 @@ window.addEventListener('dragover', onDragOver, true);
 window.addEventListener('dragleave', onDragLeave, true);
 window.addEventListener('drop', onDrop, true);
 
+// Input method bridge
+//
+// A canvas is not editable, so the browser never starts its input method
+// there and noVNC sends the Latin letters of the keys instead. noVNC's
+// keyboard is moved to a text field: keys outside a composition still go
+// to noVNC, composing keys are left to the browser, and the committed text
+// is typed by vncd. RFB keysyms cannot carry it, because Xvnc runs out of
+// keycodes after a few dozen distinct characters.
+
+const imeStyle = document.createElement('style');
+imeStyle.textContent = `
+#vncd_ime {
+  position: fixed; left: 0; top: 0; z-index: 100;
+  width: 1px; height: 1px; margin: 0; padding: 0; border: 0;
+  opacity: 0; resize: none; overflow: hidden; white-space: pre;
+  outline: none; background: transparent; color: transparent;
+  font: 16px/1.4 sans-serif;
+}
+#vncd_ime.vncd_ime_active {
+  opacity: 1; height: 1.6em; padding: 1px 4px;
+  background: #fff; color: #000; border: 1px solid #888;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+`;
+document.head.appendChild(imeStyle);
+
+const ime = {
+  field: null,
+  composing: false,
+  pointer: { x: 0, y: 0 },
+  queue: [],
+  running: false,
+  rfb: null,
+  installed: false,
+  typed: 0,
+};
+
+function typeURL() {
+  const url = new URL('../../api/type', location.href);
+  url.username = '';
+  url.password = '';
+  return url.toString();
+}
+
+async function typeText(text) {
+  const rfb = ime.rfb;
+  if (!rfb || rfb.viewOnly || current() !== 'connected') return;
+  try {
+    const res = await fetch(typeURL(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text }),
+    });
+    if (!res.ok) console.warn('vncd: typing failed:', res.status, await res.text());
+    else ime.typed += 1;
+  } catch (e) {
+    console.warn('vncd: typing failed:', e);
+  }
+}
+
+// Committed text and the key events after it go out in order: keys wait
+// while text is being typed.
+async function drain() {
+  if (ime.running) return;
+  ime.running = true;
+  try {
+    while (ime.queue.length) {
+      const item = ime.queue.shift();
+      if (item.text !== undefined) await typeText(item.text);
+      else item.send(...item.key);
+    }
+  } finally {
+    ime.running = false;
+  }
+}
+
+function flushField() {
+  const f = ime.field;
+  if (!f || ime.composing) return;
+  const text = f.value;
+  f.value = '';
+  if (!text) return;
+  const rfb = ime.rfb;
+  if (!rfb || rfb.viewOnly) return;
+  ime.queue.push({ text: text });
+  drain();
+}
+
+function placeField() {
+  const f = ime.field;
+  const x = Math.min(ime.pointer.x, window.innerWidth - 40);
+  const y = Math.min(ime.pointer.y + 4, window.innerHeight - 30);
+  f.style.left = Math.max(0, x) + 'px';
+  f.style.top = Math.max(0, y) + 'px';
+}
+
+function sizeField() {
+  const f = ime.field;
+  f.style.width = ime.composing ? (Math.max(1, [...f.value].length) + 1.5) + 'em' : '';
+}
+
+function createField() {
+  const f = document.createElement('textarea');
+  f.id = 'vncd_ime';
+  f.setAttribute('autocomplete', 'off');
+  f.setAttribute('autocorrect', 'off');
+  f.setAttribute('autocapitalize', 'off');
+  f.setAttribute('spellcheck', 'false');
+  f.setAttribute('aria-hidden', 'true');
+  f.tabIndex = -1;
+  f.addEventListener('compositionstart', () => {
+    ime.composing = true;
+    placeField();
+    f.classList.add('vncd_ime_active');
+    sizeField();
+  });
+  f.addEventListener('compositionupdate', () => setTimeout(sizeField, 0));
+  f.addEventListener('compositionend', () => {
+    ime.composing = false;
+    f.classList.remove('vncd_ime_active');
+    sizeField();
+    // Some browsers update the value after this event.
+    setTimeout(flushField, 0);
+  });
+  f.addEventListener('input', (e) => {
+    if (!ime.composing && !e.isComposing) flushField();
+    else sizeField();
+  });
+  document.body.appendChild(f);
+  return f;
+}
+
+function isComposingKey(e) {
+  return ime.composing || e.isComposing || e.keyCode === 229;
+}
+
+function installImeBridge(rfb) {
+  ime.rfb = rfb;
+  if (isTouchDevice) return;
+  const kb = rfb._keyboard;
+  const canvas = kb && kb._target;
+  const handlers = kb && kb._eventHandlers;
+  if (!canvas || !handlers || !handlers.keydown || !handlers.keyup ||
+      typeof kb.onkeyevent !== 'function') {
+    console.warn('vncd: noVNC keyboard internals changed; input method bridge disabled');
+    return;
+  }
+  if (!ime.field) ime.field = createField();
+  const field = ime.field;
+
+  const down = handlers.keydown;
+  const up = handlers.keyup;
+  kb.ungrab();
+  handlers.keydown = (e) => { if (!isComposingKey(e)) down(e); };
+  handlers.keyup = (e) => { if (!isComposingKey(e)) up(e); };
+  kb._target = field;
+  kb.grab();
+
+  const send = kb.onkeyevent;
+  kb.onkeyevent = (...key) => {
+    if (ime.running || ime.queue.length) {
+      ime.queue.push({ key: key, send: send });
+      drain();
+    } else {
+      send(...key);
+    }
+  };
+
+  const track = (e) => { ime.pointer = { x: e.clientX, y: e.clientY }; };
+  canvas.addEventListener('mousemove', track, { passive: true });
+  canvas.addEventListener('mousedown', track, { passive: true });
+  canvas.addEventListener('focus', () => field.focus({ preventScroll: true }));
+  if (document.activeElement === canvas) field.focus({ preventScroll: true });
+  ime.installed = true;
+}
+
 // Exposed for debugging and automated checks.
 window.vncdResize = {
   get embedded() { return embedded; },
@@ -396,4 +577,10 @@ window.vncdClipboard = {
   get connected() { return channel !== null; },
   get lastSynced() { return lastSynced; },
   get pendingWrite() { return pendingWrite; },
+};
+window.vncdIme = {
+  get installed() { return ime.installed; },
+  get composing() { return ime.composing; },
+  get queued() { return ime.queue.length; },
+  get typed() { return ime.typed; },
 };

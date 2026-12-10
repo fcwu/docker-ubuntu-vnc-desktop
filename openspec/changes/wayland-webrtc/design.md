@@ -88,6 +88,8 @@ The `Agent` trait gets a Wayland implementation next to `xagent.rs`:
 - Input method: if the focused program has text input enabled, `vncd` sends the text with `commit_string` and waits until labwc answers a `wl_display.sync`, so keys typed after the request returns come after the text. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
 - Virtual keyboard: otherwise, and for text with control characters, the text goes through the same virtual keyboard as the agent's `type` action. Xwayland programs always take this path.
 
+labwc stamps committed text with the program's text input serial as labwc last saw it, and foot drops text whose serial is older than its own. foot commits a new text input state each time its cursor moves, so text committed right after keys can be dropped while foot is still catching up. `vncd` therefore waits until 50 ms after the last `done` from labwc, at most 500 ms, before it commits.
+
 `vncd` holds the seat's only input method. If another program holds it first, labwc says so and `/api/type` always uses the virtual keyboard.
 
 `vncd` chooses the keycodes of the generated keymap itself and leaves out keycodes that programs treat as special keys. Chromium, on Wayland and on Xwayland alike, drops a CJK character whose keycode is evdev 1 (`KEY_ESC`), which is the first keycode `wtype` assigns; a Latin letter on that keycode is typed.
@@ -104,6 +106,7 @@ data-control replaces XFIXES and selections. Text from the desktop is read as `t
 - [CPU cost] Software H.264 at 1920x1080 and 30 fps takes about one core → the encoder runs only while someone watches, and damage-based capture skips idle frames.
 - [UDP not reachable] Corporate networks often block UDP → the client falls back to the VNC picture after 5 seconds; TURN is a non-goal for now.
 - [Wrong candidate address] Split DNS or NAT can make the Host header resolve to an address the browser cannot reach → `WEBRTC_HOST` overrides it, and the fallback keeps the desktop usable.
+- [Text input race] The wait above shortens the window but cannot close it: foot can move its cursor after `vncd` committed. Under amd64 emulation on an arm64 Mac with a WebRTC viewer running, an agent typing on the virtual keyboard and then calling `/api/type` lost the `/api/type` text in 1 of 8 rounds (2 of 4 without the wait). On arm64 without emulation no text was lost in 15 rounds. A person composing text is far slower than these calls.
 - [Binary size] str0m 0.26 with the `rust-crypto` feature adds about 2.9 MB to the static aarch64 binary; it needs neither OpenSSL nor a C compiler.
 
 ## Spike results

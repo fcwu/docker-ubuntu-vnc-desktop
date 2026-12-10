@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tracing::{info, warn};
@@ -26,6 +26,13 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
 const PIECE: usize = 2000;
 const RETRY: Duration = Duration::from_secs(1);
 const SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+/// Quiet time after the program's last text input update before text is
+/// committed, and the longest wait for it. labwc stamps the text with the
+/// program's text input serial as labwc last saw it; a program such as foot
+/// drops text whose serial is older than its own, and it commits a new
+/// state each time its cursor moves.
+const TEXT_INPUT_QUIET: Duration = Duration::from_millis(50);
+const TEXT_INPUT_QUIET_MAX: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub struct Ime {
@@ -39,6 +46,8 @@ struct Inner {
     pending: bool,
     /// Number of `done` events, which `commit` must echo.
     serial: u32,
+    /// When the last `done` arrived.
+    last_done: Option<Instant>,
 }
 
 struct Live {
@@ -130,6 +139,14 @@ impl Ime {
     /// Commit `text` to the focused program if it has text input enabled.
     /// Returns `false`, without sending anything, when it has not.
     pub fn commit(&self, text: &str) -> Result<bool> {
+        let started = Instant::now();
+        loop {
+            let last = self.lock().last_done;
+            match quiet_wait(last, Instant::now(), started) {
+                Some(d) => std::thread::sleep(d),
+                None => break,
+            }
+        }
         let rx = {
             let inner = self.lock();
             let Some(live) = inner.live.as_ref().filter(|_| inner.active) else {
@@ -149,6 +166,14 @@ impl Ime {
             .context("labwc did not confirm the text in time")?;
         Ok(true)
     }
+}
+
+/// How long to wait before committing, if at all: until
+/// [`TEXT_INPUT_QUIET`] after the last update, at most until
+/// [`TEXT_INPUT_QUIET_MAX`] after `started`.
+fn quiet_wait(last: Option<Instant>, now: Instant, started: Instant) -> Option<Duration> {
+    let until = (last? + TEXT_INPUT_QUIET).min(started + TEXT_INPUT_QUIET_MAX);
+    (until > now).then(|| until - now)
 }
 
 /// `text` split at character boundaries into pieces of at most `max` bytes.
@@ -181,6 +206,7 @@ impl Dispatch<ZwpInputMethodV2, ()> for Handler {
             Event::Activate => inner.pending = true,
             Event::Deactivate => inner.pending = false,
             Event::Done => {
+                inner.last_done = Some(Instant::now());
                 inner.serial = inner.serial.wrapping_add(1);
                 inner.active = inner.pending;
             }
@@ -249,6 +275,18 @@ mod tests {
         assert_eq!(pieces("abcde", 2), ["ab", "cd", "e"]);
         // 中 is 3 bytes.
         assert_eq!(pieces("中文a", 4), ["中", "文a"]);
+    }
+
+    #[test]
+    fn waits_for_text_input_to_settle() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(quiet_wait(None, t, t), None);
+        assert_eq!(quiet_wait(Some(t), t + ms(20), t + ms(20)), Some(ms(30)));
+        assert_eq!(quiet_wait(Some(t), t + ms(60), t + ms(60)), None);
+        // Updates that never stop delay the text by at most the maximum.
+        assert_eq!(quiet_wait(Some(t + ms(490)), t + ms(490), t), Some(ms(10)));
+        assert_eq!(quiet_wait(Some(t + ms(600)), t + ms(600), t), None);
     }
 
     #[test]

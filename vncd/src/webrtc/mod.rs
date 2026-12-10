@@ -214,7 +214,11 @@ impl Loop {
             self.drive();
             match self.socket.recv_from(&mut buf) {
                 Ok((n, source)) => self.receive(&buf[..n], source),
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
                 Err(e) => warn!("webrtc: UDP receive failed: {e}"),
             }
         }

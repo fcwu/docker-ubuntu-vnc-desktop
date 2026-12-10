@@ -39,4 +39,4 @@
 - [x] 6.1 CI matrix: `labwc` on ubuntu:26.04 and two architectures, smoke test that waits for labwc and wayvnc and checks `/api/state`; publish `ubuntu-26.04-labwc`
 - [x] 6.2 README: Wayland flavor, UDP port, `WEBRTC_HOST` behind proxies, VNC user name prompt, window geometry limit; ARCHITECTURE: Wayland process set and WebRTC path
 - [x] 6.3 `make test` and `make lint` pass in `rust:1-alpine`; `openspec validate wayland-webrtc` passes
-- [ ] 6.4 Verify in the built image (ubuntu:26.04, arm64 and amd64): WebRTC picture and sound in Chromium, delay of a window move under 300 ms, fallback with the UDP port unpublished, resize, clipboard both ways, agent API and MCP; screenshots for the README
+- [x] 6.4 Verify in the built image (ubuntu:26.04, arm64 and amd64): WebRTC picture and sound in Chromium, delay of a window move under 300 ms, fallback with the UDP port unpublished, resize, clipboard both ways, agent API and MCP; screenshots for the README

@@ -4,7 +4,7 @@ REPO       ?= ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 TAG        ?= latest
 # ubuntu:24.04, ubuntu:26.04, debian:13
 BASE_IMAGE ?= ubuntu:24.04
-# xfce4 or gnome (gnome is not available on ubuntu:26.04)
+# xfce4, gnome or labwc (labwc only on ubuntu:26.04)
 FLAVOR     ?= xfce4
 # true installs ffmpeg for video mode
 VIDEO      ?= false

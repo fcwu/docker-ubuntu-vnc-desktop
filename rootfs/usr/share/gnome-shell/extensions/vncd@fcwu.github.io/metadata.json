@@ -1,0 +1,7 @@
+{
+  "uuid": "vncd@fcwu.github.io",
+  "name": "vncd",
+  "description": "Text input and the window list for the docker-ubuntu-vnc-desktop agent API.",
+  "shell-version": ["50"],
+  "url": "https://github.com/fcwu/docker-ubuntu-vnc-desktop"
+}

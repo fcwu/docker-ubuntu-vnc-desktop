@@ -2,10 +2,11 @@
 #
 # Build arguments:
 #   BASE_IMAGE      ubuntu:24.04 (default), ubuntu:26.04, debian:13
-#   FLAVOR          xfce4 (default), gnome (not on ubuntu:26.04), labwc (Wayland,
-#                   ubuntu:26.04 only)
+#   FLAVOR          xfce4 (default), gnome (X11 on ubuntu:24.04 and debian:13,
+#                   Wayland on ubuntu:26.04), labwc (Wayland, ubuntu:26.04 only)
 #   VIDEO           true installs ffmpeg for video mode (?video) of the X11
-#                   flavors; default false. labwc always has ffmpeg.
+#                   flavors; default false. The Wayland desktops always have
+#                   ffmpeg.
 #   NOVNC_VERSION   noVNC release tag without the leading "v"
 #
 # Multi-arch: docker buildx build --platform linux/amd64,linux/arm64 .
@@ -63,9 +64,9 @@ RUN case "${VIDEO}" in \
     esac
 
 COPY rootfs /
-# Sound in the labwc flavor goes through PipeWire; the ALSA loopback launcher
-# of the X11 flavors would only show an error there.
-RUN if [ "${FLAVOR}" = labwc ]; then \
+# Sound on Wayland goes through PipeWire; the ALSA loopback launcher of the
+# X11 flavors would only show an error there.
+RUN if [ "${FLAVOR}" = labwc ] || [ "$(cat /etc/vncd/desktop 2>/dev/null)" = gnome-wayland ]; then \
       rm /usr/share/applications/chromium-browser-sound.desktop /usr/local/bin/chromium-browser-sound.sh; \
     fi
 COPY frontend /usr/local/lib/web/frontend

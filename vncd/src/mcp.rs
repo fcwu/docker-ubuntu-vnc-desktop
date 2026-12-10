@@ -85,7 +85,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "list_windows",
-            "description": "List the open windows with title, class, geometry in screen pixels, and which one is active.",
+            "description": "List the open windows with title, class, geometry in screen pixels, and which one is active. On the labwc (Wayland) desktop x, y, width and height are null: Wayland does not tell other programs where windows are.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true},
         },

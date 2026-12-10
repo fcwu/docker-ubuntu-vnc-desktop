@@ -144,6 +144,8 @@ pub struct AppState {
     /// labwc came back after a restart and needs its size again.
     size_lost: AtomicBool,
     restart_lock: tokio::sync::Mutex<()>,
+    /// When `/websockify` last forwarded bytes from a VNC client.
+    vnc_input: Mutex<Option<tokio::time::Instant>>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -193,7 +195,24 @@ impl AppState {
             health: AtomicBool::new(false),
             size_lost: AtomicBool::new(false),
             restart_lock: tokio::sync::Mutex::new(()),
+            vnc_input: Mutex::new(None),
         })
+    }
+
+    pub fn note_vnc_input(&self) {
+        *self.vnc_input.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(tokio::time::Instant::now());
+    }
+
+    /// Wait until `gap` has passed since the last VNC client bytes.
+    pub async fn vnc_quiet(&self, gap: Duration) {
+        loop {
+            let last = *self.vnc_input.lock().unwrap_or_else(|e| e.into_inner());
+            match last {
+                Some(t) if t.elapsed() < gap => tokio::time::sleep_until(t + gap).await,
+                _ => return,
+            }
+        }
     }
 
     pub fn set_webrtc(&self, w: Arc<WebRtc>) {

@@ -14,7 +14,10 @@ mod supervisor;
 mod upload;
 mod web;
 mod webrtc;
+mod wlagent;
 mod wlclip;
+mod wlime;
+mod wlkeys;
 mod wlrandr;
 mod xagent;
 mod xclip;
@@ -156,7 +159,13 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
         sup: sup.clone(),
         password_file,
     });
-    let state = AppState::new(cfg.clone(), desktop);
+    let ime = Arc::new(wlime::Ime::default());
+    let state = if cfg.desktop.is_wayland() {
+        let agent = wlagent::WlAgent::new(programs::wayland_socket(&cfg), Some(ime.clone()));
+        AppState::with_agent(cfg.clone(), desktop, Arc::new(agent))
+    } else {
+        AppState::new(cfg.clone(), desktop)
+    };
     state::spawn_health_monitor(state.clone());
     if !cfg.desktop.is_wayland() {
         xclip::spawn(state.clipboard.clone());
@@ -168,6 +177,7 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
         start_webrtc(&cfg, &state);
         // The Wayland socket exists once start_all returns.
         wlclip::spawn(state.clipboard.clone(), programs::wayland_socket(&cfg));
+        wlime::spawn(ime, programs::wayland_socket(&cfg));
         let res = cfg.initial_resolution();
         if let Err(e) = state.desktop.resize(res).await {
             warn!("cannot set the screen to {res}: {e:#}");

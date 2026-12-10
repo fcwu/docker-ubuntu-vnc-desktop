@@ -360,10 +360,10 @@ fn windows(conn: &RustConnection, screen: usize) -> Result<WindowList> {
             id,
             title,
             class,
-            x: i32::from(pos.dst_x),
-            y: i32::from(pos.dst_y),
-            width: u32::from(geo.width),
-            height: u32::from(geo.height),
+            x: Some(i32::from(pos.dst_x)),
+            y: Some(i32::from(pos.dst_y)),
+            width: Some(u32::from(geo.width)),
+            height: Some(u32::from(geo.height)),
         });
     }
     Ok(WindowList { active, windows })
@@ -555,7 +555,10 @@ mod tests {
         assert_eq!(w.windows.len(), 1);
         assert_eq!(w.windows[0].title, "終端機");
         assert_eq!(w.windows[0].class, "Term");
-        assert_eq!((w.windows[0].width, w.windows[0].height), (400, 300));
+        assert_eq!(
+            (w.windows[0].width, w.windows[0].height),
+            (Some(400), Some(300))
+        );
         assert_eq!(w.active, Some(w.windows[0].id));
     }
 }

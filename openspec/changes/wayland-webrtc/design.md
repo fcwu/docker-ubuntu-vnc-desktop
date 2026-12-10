@@ -42,14 +42,14 @@ wayvnc attaches to labwc and listens on all addresses, port 5900, so `/websockif
 
 wayvnc does not offer VncAuth. When `VNC_PASSWORD` is set, `vncd` writes a wayvnc config with `enable_auth=true`, the desktop user's name, that password and `relax_encryption=true`. wayvnc then offers RSA-AES (types 5 and 129) and Apple Remote Desktop (type 30); without `relax_encryption` it offers only RSA-AES, which noVNC does not support (noVNC 1.7 supports type 6, RA2ne, not 5 or 129). noVNC picks Apple Remote Desktop, which needs a user name; `/api/state` gives the web client that name, so the user types only the password, as in the X11 flavors. TigerVNC and other native clients pick RSA-AES. wayvnc generates its RSA key itself, so no key file is needed.
 
-### One Wayland client in vncd
-A new module keeps a `wayland-client` connection to labwc on its own thread, the way `xclip.rs` keeps an X connection. It binds:
-- `zwlr_screencopy_manager_v1` for frames, into shared-memory buffers;
-- `zwlr_data_control_manager_v1` for the clipboard;
-- `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1` for agent input;
-- `zwlr_foreign_toplevel_manager_v1` for the window list.
+### Wayland clients in vncd
+`vncd` talks to labwc with `wayland-client` over several connections, each owned by the part that needs it:
+- the clipboard thread keeps one for `zwlr_data_control_manager_v1`, the way `xclip.rs` keeps an X connection;
+- the input method thread keeps one for `zwp_input_method_manager_v2`;
+- the capture loop opens one for `zwlr_screencopy_manager_v1` while a WebRTC viewer is connected;
+- each agent call opens its own for `zwlr_virtual_pointer_manager_v1`, `zwp_virtual_keyboard_manager_v1`, `zwlr_foreign_toplevel_manager_v1` or a screencopy frame, and closes it when done.
 
-The connection reconnects when labwc restarts. Output size changes go through `wlr-randr` as a child process, the way `xrandr.rs` calls `xrandr`, because the output management protocol needs a full configuration transaction and `wlr-randr` already does it.
+The two threads reconnect when labwc restarts; the others connect anew each time, so a labwc restart costs at most the call that was running. Output size changes go through `wlr-randr` as a child process, the way `xrandr.rs` calls `xrandr`, because the output management protocol needs a full configuration transaction and `wlr-randr` already does it.
 
 ### Screen capture shared by WebRTC and the agent
 The capture loop runs only while a WebRTC viewer is connected, on a Wayland connection of its own that opens with the first viewer and closes after the last. It asks for frames with `copy_with_damage` at most 30 times a second, so an idle screen costs almost nothing. After each changed frame it copies two more frames without waiting for damage: a single frame after an idle period reached the browser in 30 ms but showed only when the next frame arrived, up to a second later. With the two extra frames a pointer move shows in the video 35 ms after the browser sent it (median of 10, localhost). An idle screen sends its last frame again every second. The agent's `screenshot` asks for one frame without damage tracking and does not need the loop.
@@ -78,13 +78,17 @@ The candidate address is `WEBRTC_HOST` when set. Otherwise `vncd` takes the host
 ### Agent on Wayland
 The `Agent` trait gets a Wayland implementation next to `xagent.rs`:
 - `screenshot`: one screencopy frame, then the existing conversion, scaling and PNG code in `agent.rs`.
-- `run_actions`: pointer actions through the virtual pointer in output coordinates. Keys and text through a virtual keyboard: the module builds an XKB keymap that contains every keysym the call needs, uploads it, presses the keys and keeps it until the next call. This is what `wtype` does, and it avoids the borrowed keycode trick and its `MappingNotify` timing.
-- `windows`: title, app ID and the active state from foreign-toplevel. The protocol does not expose position or size, so `x`, `y`, `width` and `height` are `null` on this flavor. The MCP tool description says so.
+- `run_actions`: pointer actions through the virtual pointer in output coordinates. Keys and text through a virtual keyboard: the module builds an XKB keymap that contains every keysym the call needs, uploads it and presses the keys. This is what `wtype` does, and it avoids the borrowed keycode trick and its `MappingNotify` timing. Every keysym sits at level 1 of its own keycode, so capitals need no Shift. Named keys keep their usual evdev codes; characters take their US layout code when it is free, otherwise one of the 47 codes that type characters on a US layout. A call that needs more characters than that uploads a new keymap when it runs out. The devices last for the call.
+- wlroots does not derive a virtual keyboard's modifier state from its keys, so `vncd` sends `modifiers` with every modifier key it presses or releases; without it `ctrl+l` types `l`.
+- labwc's seat has no keyboard until the first keyboard device appears, and programs bind `wl_keyboard` only when the seat announces one. Keys sent in that gap are lost: in the first test the whole first line was. When the seat lacked the capability, `vncd` waits 200 ms after creating the device. The same holds for the pointer.
+- `windows`: title, app ID and the active state from foreign-toplevel. The protocol does not expose position or size, so `x`, `y`, `width` and `height` are `null` on this flavor. The MCP tool description says so. Window IDs are positions in labwc's list, newest first, and change when windows open or close.
 
 ### Text from the browser's input method
 `/api/type` receives text the user composed with the host's input method. It takes one of two paths:
-- Input method: if the focused program has text input enabled, `vncd` sends the text with `commit_string`. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
-- Virtual keyboard: otherwise the text goes through the same virtual keyboard as the agent's `type` action. `vncd` uploads a keymap with the needed keysyms, presses the keys and keeps the keymap until the next call. Xwayland programs always take this path.
+- Input method: if the focused program has text input enabled, `vncd` sends the text with `commit_string` and waits until labwc answers a `wl_display.sync`, so keys typed after the request returns come after the text. No keys are simulated. foot and Chromium 156 enable text input without extra flags.
+- Virtual keyboard: otherwise, and for text with control characters, the text goes through the same virtual keyboard as the agent's `type` action. Xwayland programs always take this path.
+
+`vncd` holds the seat's only input method. If another program holds it first, labwc says so and `/api/type` always uses the virtual keyboard.
 
 `vncd` chooses the keycodes of the generated keymap itself and leaves out keycodes that programs treat as special keys. Chromium, on Wayland and on Xwayland alike, drops a CJK character whose keycode is evdev 1 (`KEY_ESC`), which is the first keycode `wtype` assigns; a Latin letter on that keycode is typed.
 

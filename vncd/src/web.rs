@@ -520,6 +520,8 @@ async fn type_guard(req: Request, next: Next) -> Response {
 
 /// Most characters one `/api/type` request may hold.
 const MAX_TYPE_CHARS: usize = 4096;
+/// Quiet time on VNC connections before `/api/type` types in labwc.
+const VNC_QUIET: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
 struct TypeRequest {
@@ -548,9 +550,13 @@ async fn api_type(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
     };
     if !syms.is_empty() {
+        if ctx.state.cfg.desktop.is_wayland() {
+            // VNC keys reach labwc through wayvnc, this text through vncd,
+            // with no order between them.
+            ctx.state.vnc_quiet(VNC_QUIET).await;
+        }
         let agent = ctx.state.agent.clone();
-        let steps = [agent::Step::Text(syms)];
-        if let Err(e) = blocking(move || agent.run(&steps)).await {
+        if let Err(e) = blocking(move || agent.type_text(syms, &req.text)).await {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
     }
@@ -651,11 +657,12 @@ async fn api_upload(
     }
 }
 
-async fn websockify(ws: WebSocketUpgrade) -> Response {
-    ws.protocols(["binary"]).on_upgrade(bridge)
+async fn websockify(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["binary"])
+        .on_upgrade(move |ws| bridge(ws, ctx.state))
 }
 
-async fn bridge(ws: WebSocket) {
+async fn bridge(ws: WebSocket, state: Arc<AppState>) {
     let tcp = match TcpStream::connect(("127.0.0.1", VNC_PORT)).await {
         Ok(t) => t,
         Err(e) => {
@@ -670,6 +677,7 @@ async fn bridge(ws: WebSocket) {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Binary(b) => {
+                    state.note_vnc_input();
                     if tcp_wr.write_all(&b).await.is_err() {
                         break;
                     }
@@ -1429,10 +1437,10 @@ mod tests {
                     id: 7,
                     title: "終端機".into(),
                     class: "Term".into(),
-                    x: 0,
-                    y: 0,
-                    width: 640,
-                    height: 480,
+                    x: Some(0),
+                    y: Some(0),
+                    width: Some(640),
+                    height: Some(480),
                 }],
             })
         }
@@ -1541,6 +1549,18 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(agent.steps.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn vnc_quiet_after_vnc_input() {
+        let (state, _, _d) = setup(&[]);
+        let t = tokio::time::Instant::now();
+        state.vnc_quiet(VNC_QUIET).await;
+        assert_eq!(t.elapsed(), Duration::ZERO);
+        state.note_vnc_input();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        state.vnc_quiet(VNC_QUIET).await;
+        assert_eq!(t.elapsed(), VNC_QUIET);
     }
 
     #[tokio::test]

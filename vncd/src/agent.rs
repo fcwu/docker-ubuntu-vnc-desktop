@@ -1,8 +1,8 @@
 //! Agent API model: input actions, key names and screenshot encoding.
 //!
 //! Everything here is independent of X so it can be tested without a
-//! display. [`crate::xagent`] performs the plans on `:1`; a Wayland backend
-//! can implement [`Agent`] the same way.
+//! display. [`crate::xagent`] performs the plans on `:1`,
+//! [`crate::wlagent`] on labwc.
 
 use std::time::Duration;
 
@@ -22,6 +22,11 @@ pub trait Agent: Send + Sync + 'static {
     fn screenshot(&self, max: Bounds) -> Result<Screenshot>;
     fn run(&self, steps: &[Step]) -> Result<()>;
     fn windows(&self) -> Result<WindowList>;
+
+    /// Type text the user composed with an input method (`/api/type`).
+    fn type_text(&self, syms: Vec<u32>, _text: &str) -> Result<()> {
+        self.run(&[Step::Text(syms)])
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -43,10 +48,12 @@ pub struct Window {
     pub id: u32,
     pub title: String,
     pub class: String,
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
+    /// Geometry in screen pixels; `None` in the labwc flavor, whose
+    /// foreign-toplevel protocol does not tell it.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -30,9 +30,9 @@
 
 ## 5. Agent
 
-- [ ] 5.1 Wayland `Agent` implementation: screenshot through screencopy, pointer through the virtual pointer, keys and text through a virtual keyboard with a generated keymap; verify typing `aA中文 hi!測` into foot and the keyboard layout of wayvnc input unchanged afterwards
+- [x] 5.1 Wayland `Agent` implementation: screenshot through screencopy, pointer through the virtual pointer, keys and text through a virtual keyboard with a generated keymap; verify typing `aA中文 hi!測` into foot and the keyboard layout of wayvnc input unchanged afterwards
 - [ ] 5.2 `/api/type` on Wayland: input method when the focused program has text input, otherwise the virtual keyboard with keycodes that avoid special keys; wait 50 ms after the last forwarded VNC bytes; verify `中` first in Chromium on Wayland and on Xwayland, and verify the bridge with the macOS Cangjie input method typing mixed Chinese and English into foot and Chromium
-- [ ] 5.3 Window list from foreign-toplevel with `null` geometry; MCP tool description notes it; verify with foot and Chromium open
+- [x] 5.3 Window list from foreign-toplevel with `null` geometry; MCP tool description notes it; verify with foot and Chromium open
 
 ## 6. CI, docs and checks
 

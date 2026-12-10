@@ -22,7 +22,8 @@ tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util", "make"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
-x11rb = { version = "0.13", features = ["xfixes"] }
+x11rb = { version = "0.13", features = ["xfixes", "xtest"] }
+png = "0.18"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]

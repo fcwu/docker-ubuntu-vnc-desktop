@@ -12,7 +12,7 @@ use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -24,8 +24,10 @@ use tower::{Layer, ServiceExt as _};
 use tower_http::services::ServeDir;
 use tracing::{info, warn};
 
+use crate::agent::{self, Bounds, InputRequest};
 use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, DISPLAY, Resolution, VNC_PORT};
+use crate::mcp;
 use crate::procs;
 use crate::state::{AppState, ResetOutcome};
 
@@ -125,7 +127,14 @@ pub fn app(
         state: state.clone(),
     };
     let frontend = ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true);
+    let agent_routes = Router::new()
+        .route("/api/screenshot", get(api_screenshot))
+        .route("/api/input", post(api_input))
+        .route("/api/windows", get(api_windows))
+        .route("/api/mcp", post(api_mcp).get(mcp_get))
+        .route_layer(middleware::from_fn_with_state(ctx.clone(), agent_guard));
     let mut router = Router::new()
+        .merge(agent_routes)
         .route("/api/state", get(api_state))
         .route("/api/health", get(api_health))
         .route("/api/reset", get(api_reset))
@@ -267,6 +276,132 @@ async fn clipboard_session(ws: WebSocket, hub: Arc<ClipboardHub>) {
         _ = up => {}
         _ = down => {}
     }
+}
+
+/// Host and port of an `Origin` value such as `https://example.com:8443`.
+fn origin_host(origin: &str) -> Option<&str> {
+    let rest = origin.split_once("://")?.1;
+    Some(rest.split('/').next().unwrap_or(rest))
+}
+
+/// Gate for the agent endpoints: off unless `AGENT_API`, and closed to
+/// requests from other sites.
+async fn agent_guard(State(ctx): State<Ctx>, req: Request, next: Next) -> Response {
+    if !ctx.state.cfg.agent_api {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let h = req.headers();
+    if let Some(origin) = h.get(header::ORIGIN) {
+        let host = h.get(header::HOST).and_then(|v| v.to_str().ok());
+        let same = origin
+            .to_str()
+            .ok()
+            .and_then(origin_host)
+            .zip(host)
+            .is_some_and(|(o, h)| o.eq_ignore_ascii_case(h));
+        if !same {
+            warn!("agent api: refusing a request from origin {origin:?}");
+            return (StatusCode::FORBIDDEN, "cross-site request").into_response();
+        }
+    }
+    if req.method() == axum::http::Method::POST {
+        let json = h
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content-Type must be application/json",
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+fn api_error(status: StatusCode, e: &anyhow::Error) -> Response {
+    (
+        status,
+        Json(json!({ "code": status.as_u16(), "errorMessage": format!("{e:#}") })),
+    )
+        .into_response()
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+async fn api_screenshot(State(ctx): State<Ctx>, Query(bounds): Query<Bounds>) -> Response {
+    let agent = ctx.state.agent.clone();
+    match blocking(move || agent.screenshot(bounds)).await {
+        Ok(s) => (
+            [
+                (header::CONTENT_TYPE, "image/png".to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+                (
+                    header::HeaderName::from_static("x-screen-width"),
+                    s.screen_width.to_string(),
+                ),
+                (
+                    header::HeaderName::from_static("x-screen-height"),
+                    s.screen_height.to_string(),
+                ),
+            ],
+            s.png,
+        )
+            .into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req: InputRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
+    };
+    let agent = ctx.state.agent.clone();
+    let size = match blocking({
+        let agent = agent.clone();
+        move || agent.screen_size()
+    })
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    };
+    let steps = match agent::plan(&req.actions, size) {
+        Ok(s) => s,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
+    };
+    match blocking(move || agent.run(&steps)).await {
+        Ok(()) => Json(json!({ "code": 200 })).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_windows(State(ctx): State<Ctx>) -> Response {
+    let agent = ctx.state.agent.clone();
+    match blocking(move || agent.windows()).await {
+        Ok(w) => Json(json!({ "code": 200, "data": w })).into_response(),
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn api_mcp(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    match mcp::handle(ctx.state.agent.clone(), &body).await {
+        Some(reply) => Json(reply).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+/// This server does not stream to clients, so the GET stream is not
+/// offered.
+async fn mcp_get() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
 
 async fn websockify(ws: WebSocketUpgrade) -> Response {
@@ -858,6 +993,321 @@ mod tests {
         assert_eq!(
             get(&public, "/api/clipboard", None).await.0,
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// Agent that records steps and serves a fixed 1920x1080 screen.
+    #[derive(Default)]
+    struct FakeAgent {
+        steps: Mutex<Vec<agent::Step>>,
+    }
+
+    impl agent::Agent for FakeAgent {
+        fn screen_size(&self) -> anyhow::Result<(u32, u32)> {
+            Ok((1920, 1080))
+        }
+        fn screenshot(&self, max: Bounds) -> anyhow::Result<agent::Screenshot> {
+            let (w, h) = agent::fit(1920, 1080, max);
+            let rgb = vec![200; (w * h * 3) as usize];
+            Ok(agent::Screenshot {
+                screen_width: 1920,
+                screen_height: 1080,
+                width: w,
+                height: h,
+                png: agent::encode_png(&rgb, w, h)?,
+            })
+        }
+        fn run(&self, steps: &[agent::Step]) -> anyhow::Result<()> {
+            self.steps.lock().unwrap().extend_from_slice(steps);
+            Ok(())
+        }
+        fn windows(&self) -> anyhow::Result<agent::WindowList> {
+            Ok(agent::WindowList {
+                active: Some(7),
+                windows: vec![agent::Window {
+                    id: 7,
+                    title: "終端機".into(),
+                    class: "Term".into(),
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 480,
+                }],
+            })
+        }
+    }
+
+    fn agent_setup(
+        vars: &[(&str, &str)],
+    ) -> (
+        axum::routing::RouterIntoService<Body>,
+        Arc<FakeAgent>,
+        tempfile::TempDir,
+    ) {
+        let (state, fake, dir) = setup(vars);
+        let agent = Arc::new(FakeAgent::default());
+        let state = AppState::with_agent(state.cfg.clone(), fake, agent.clone());
+        let auth = BasicAuth::from_config(&state.cfg);
+        (app(state, auth), agent, dir)
+    }
+
+    async fn send(
+        svc: &axum::routing::RouterIntoService<Body>,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:6080");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = svc
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = res.into_parts();
+        let body = axum::body::to_bytes(body, 1 << 24).await.unwrap();
+        (parts.status, parts.headers, body.to_vec())
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+
+    fn as_json(b: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(b).unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_api_is_off_by_default() {
+        let (svc, _, _d) = agent_setup(&[]);
+        for (m, p) in [
+            ("GET", "/api/screenshot"),
+            ("GET", "/api/windows"),
+            ("POST", "/api/input"),
+            ("POST", "/api/mcp"),
+        ] {
+            assert_eq!(
+                send(&svc, m, p, &[JSON], "{}").await.0,
+                StatusCode::NOT_FOUND,
+                "{p}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn screenshot_endpoint() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let (status, h, body) = send(&svc, "GET", "/api/screenshot?max_width=1280", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/png");
+        assert_eq!(h["x-screen-width"], "1920");
+        assert_eq!(h["x-screen-height"], "1080");
+        let r = png::Decoder::new(std::io::Cursor::new(body))
+            .read_info()
+            .unwrap();
+        assert_eq!((r.info().width, r.info().height), (1280, 720));
+    }
+
+    #[tokio::test]
+    async fn input_endpoint() {
+        let (svc, agent, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let ok = r#"{"actions":[{"type":"click","x":5,"y":6},{"type":"type","text":"中"}]}"#;
+        let (status, _, body) = send(&svc, "POST", "/api/input", &[JSON], ok).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(agent.steps.lock().unwrap().len(), 4);
+
+        // Invalid lists run nothing.
+        let bad = r#"{"actions":[{"type":"click"},{"type":"key","keys":"ctrl+nosuchkey"}]}"#;
+        let (status, _, body) = send(&svc, "POST", "/api/input", &[JSON], bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            as_json(&body)["errorMessage"]
+                .as_str()
+                .unwrap()
+                .contains("nosuchkey")
+        );
+        let off = r#"{"actions":[{"type":"move","x":1920,"y":0}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], off).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], "nope").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(agent.steps.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn windows_endpoint() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "1")]);
+        let (status, _, body) = send(&svc, "GET", "/api/windows", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        let v = as_json(&body);
+        assert_eq!(v["data"]["active"], 7);
+        assert_eq!(v["data"]["windows"][0]["title"], "終端機");
+    }
+
+    #[tokio::test]
+    async fn agent_guard() {
+        let (svc, agent, _d) = agent_setup(&[
+            ("AGENT_API", "true"),
+            ("HTTP_PASSWORD", "pw"),
+            ("RELATIVE_URL_ROOT", "approot"),
+        ]);
+        let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
+        let auth = format!("Basic {enc}");
+        let auth = ("authorization", auth.as_str());
+        let body = r#"{"actions":[{"type":"click"}]}"#;
+        let input = "/approot/api/input";
+        assert_eq!(
+            send(&svc, "POST", input, &[JSON], body).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                input,
+                &[JSON, auth, ("origin", "https://evil.example")],
+                body
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&svc, "POST", input, &[JSON, auth, ("origin", "null")], body)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                input,
+                &[auth, ("content-type", "text/plain")],
+                body
+            )
+            .await
+            .0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert!(agent.steps.lock().unwrap().is_empty());
+        // The page itself may call the API.
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                input,
+                &[JSON, auth, ("origin", "http://LOCALHOST:6080")],
+                body
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        assert_eq!(agent.steps.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mcp_endpoint() {
+        let (svc, agent, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let call = |body: serde_json::Value| {
+            let svc = svc.clone();
+            async move { send(&svc, "POST", "/api/mcp", &[JSON], &body.to_string()).await }
+        };
+        let (status, _, body) = call(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "t", "version": "0"}}
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = as_json(&body);
+        assert_eq!(v["id"], 1);
+        assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
+        assert!(v["result"]["capabilities"]["tools"].is_object());
+
+        let (status, _, body) =
+            call(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(body.is_empty());
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+        let names: Vec<String> = as_json(&body)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "screenshot",
+                "click",
+                "move",
+                "drag",
+                "scroll",
+                "key",
+                "type",
+                "list_windows"
+            ]
+        );
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "screenshot", "arguments": {"max_width": 1024}}}))
+        .await;
+        let v = as_json(&body);
+        let content = &v["result"]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[1]["text"], "screen 1920x1080, image 1024x576");
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "click", "arguments": {"x": 3, "y": 4, "count": 2}}}))
+        .await;
+        assert_eq!(as_json(&body)["result"]["content"][0]["text"], "done");
+        assert_eq!(agent.steps.lock().unwrap().len(), 5);
+
+        // Tool failures are results, not protocol errors.
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "key", "arguments": {"keys": "hyper+x"}}}))
+        .await;
+        let v = as_json(&body);
+        assert_eq!(v["result"]["isError"], true);
+        assert!(
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("hyper")
+        );
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "jump", "arguments": {}}}))
+        .await;
+        assert_eq!(as_json(&body)["error"]["code"], -32602);
+
+        let (_, _, body) =
+            call(json!({"jsonrpc": "2.0", "id": 7, "method": "resources/list"})).await;
+        assert_eq!(as_json(&body)["error"]["code"], -32601);
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "list_windows"}}))
+        .await;
+        assert_eq!(as_json(&body)["result"]["structuredContent"]["active"], 7);
+
+        let (status, _, body) = send(&svc, "POST", "/api/mcp", &[JSON], "{oops").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&body)["error"]["code"], -32700);
+
+        assert_eq!(
+            send(&svc, "GET", "/api/mcp", &[], "").await.0,
+            StatusCode::METHOD_NOT_ALLOWED
         );
     }
 }

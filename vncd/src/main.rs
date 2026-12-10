@@ -1,15 +1,18 @@
 //! vncd: PID 1, process supervisor and web gateway of the
 //! docker-ubuntu-vnc-desktop image.
 
+mod agent;
 mod clipboard;
 mod conf_d;
 mod config;
+mod mcp;
 mod procs;
 mod programs;
 mod setup;
 mod state;
 mod supervisor;
 mod web;
+mod xagent;
 mod xclip;
 mod xrandr;
 

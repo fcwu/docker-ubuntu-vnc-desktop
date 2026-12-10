@@ -107,6 +107,9 @@ pub struct Config {
     /// ffmpeg found on `PATH`. Video mode is available only when set; the
     /// default image does not install ffmpeg (build arg `VIDEO=true` does).
     pub ffmpeg: Option<PathBuf>,
+    /// `AGENT_API`: serve screenshots, input injection, the window list
+    /// and the MCP endpoint.
+    pub agent_api: bool,
 }
 
 impl Config {
@@ -169,6 +172,10 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/etc/supervisor/conf.d".into()),
             ffmpeg: get("PATH").and_then(|p| find_in_path(&p, "ffmpeg")),
+            agent_api: get("AGENT_API")
+                .map(|v| parse_bool("AGENT_API", &v))
+                .transpose()?
+                .unwrap_or(false),
             user,
             home,
         })
@@ -225,6 +232,14 @@ fn is_valid_username(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+fn parse_bool(key: &str, v: &str) -> Result<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => bail!("{key} must be true or false, got {v:?}"),
+    }
+}
+
 /// First executable file named `name` in a `PATH`-style list.
 fn find_in_path(path: &str, name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -270,6 +285,16 @@ mod tests {
         assert!(c.xvnc_args.is_empty());
         assert_eq!(c.removed_x11vnc_warning(), None);
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
+        assert!(!c.agent_api);
+    }
+
+    #[test]
+    fn agent_api_switch() {
+        assert!(cfg(&[("AGENT_API", "true")]).unwrap().agent_api);
+        assert!(cfg(&[("AGENT_API", "1")]).unwrap().agent_api);
+        assert!(cfg(&[("AGENT_API", "Yes")]).unwrap().agent_api);
+        assert!(!cfg(&[("AGENT_API", "false")]).unwrap().agent_api);
+        assert!(cfg(&[("AGENT_API", "maybe")]).is_err());
     }
 
     #[test]

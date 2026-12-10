@@ -1,12 +1,13 @@
+/* Colours of the Ubuntu desktop: a dark panel with the orange accent. */
 * {
-  font-family: sans-serif;
+  font-family: Ubuntu, sans-serif;
   font-size: 13px;
   min-height: 0;
 }
 
 window#waybar {
-  background: #1f2329;
-  color: #e5e9f0;
+  background: #1d1d1d;
+  color: #ffffff;
 }
 
 #custom-terminal,
@@ -15,13 +16,14 @@ window#waybar {
 #pulseaudio,
 #clock {
   padding: 0 10px;
-  color: #e5e9f0;
+  color: #ffffff;
+  border-bottom: 2px solid transparent;
 }
 
 #custom-terminal:hover,
 #custom-browser:hover,
 #taskbar button:hover {
-  background: #3b4252;
+  background: #3a3a3a;
 }
 
 #taskbar button {
@@ -29,5 +31,6 @@ window#waybar {
 }
 
 #taskbar button.active {
-  background: #434c5e;
+  background: #2e2e2e;
+  border-bottom-color: #e95420;
 }

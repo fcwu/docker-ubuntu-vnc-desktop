@@ -93,7 +93,7 @@ docker run -p 6080:80 -p 5900:5900 \
 
 ## Wayland desktop with WebRTC
 
-The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
+The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. It is the light Wayland desktop: programs use the Yaru theme and the Ubuntu font, and at idle it uses about 80 MiB of memory (measured on arm64). For the full Ubuntu Desktop look, use the `gnome` flavor on Ubuntu 24.04. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
 
 ```shell
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc

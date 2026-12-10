@@ -51,8 +51,11 @@ case "$FLAVOR" in
       echo "FLAVOR=labwc is only supported on Ubuntu 26.04, not on $DISTRO $VERSION_ID" >&2
       exit 1
     fi
+    # Yaru for GTK, icons and cursor. The background is a plain colour: a
+    # wallpaper picture costs swaybg tens of MiB.
     DESKTOP_PKGS="labwc wayvnc wlr-randr waybar foot swaybg xwayland wl-clipboard \
-      dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils ffmpeg"
+      dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils ffmpeg \
+      yaru-theme-gtk yaru-theme-icon"
     ;;
   *)
     echo "unknown FLAVOR '$FLAVOR': use xfce4, gnome or labwc" >&2
@@ -192,6 +195,21 @@ if [ "$FLAVOR" = gnome ]; then
     printf '[org.gnome.desktop.wm.preferences]\nnum-workspaces = 1\n'
   } > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
   glib-compile-schemas /usr/share/glib-2.0/schemas
+fi
+
+if [ "$FLAVOR" = labwc ]; then
+  # GTK reads these from GSettings on Wayland and from settings.ini under
+  # Xwayland, where no XSETTINGS daemon runs.
+  {
+    printf "[org.gnome.desktop.interface]\ngtk-theme = 'Yaru'\nicon-theme = 'Yaru'\n"
+    printf "cursor-theme = 'Yaru'\nfont-name = 'Ubuntu 11'\nmonospace-font-name = 'Ubuntu Mono 13'\n"
+  } > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
+  glib-compile-schemas /usr/share/glib-2.0/schemas
+  for v in 3.0 4.0; do
+    install -d "/etc/gtk-$v"
+    printf '[Settings]\ngtk-theme-name=Yaru\ngtk-icon-theme-name=Yaru\ngtk-cursor-theme-name=Yaru\ngtk-font-name=Ubuntu 11\n' \
+      > "/etc/gtk-$v/settings.ini"
+  done
 fi
 
 apt-get autoremove -y

@@ -64,7 +64,7 @@ On every push to `develop`, CI SHALL build `xfce4` on `ubuntu:24.04`, `ubuntu:26
 ## ADDED Requirements
 
 ### Requirement: Wayland flavor
-The `labwc` flavor SHALL be built on `ubuntu:26.04` only; on any other base the build SHALL fail with a message naming Ubuntu 26.04. The `labwc` image SHALL configure labwc with a root menu that starts the terminal and Chromium, window decorations, a wallpaper and a waybar panel with a launcher, a task list, a clock and a volume indicator. Chromium SHALL run as a native Wayland client. X11 programs SHALL run through Xwayland without extra configuration. A PipeWire drop-in SHALL create a null sink named `vncd` and make it the default sink. The image SHALL NOT need `/dev/dri`, `/dev/snd` or a kernel module.
+The `labwc` flavor SHALL be built on `ubuntu:26.04` only; on any other base the build SHALL fail with a message naming Ubuntu 26.04. The `labwc` image SHALL configure labwc with a root menu that starts the terminal and Chromium, window decorations, a wallpaper and a waybar panel with a launcher, a task list, a clock and a volume indicator. Programs SHALL use the Yaru GTK theme, icon theme and cursor and the Ubuntu font, and the window decorations and panel SHALL use Yaru's colours. The background SHALL be a plain colour, and the image SHALL carry no wallpaper pictures. Chromium SHALL run as a native Wayland client. X11 programs SHALL run through Xwayland without extra configuration. A PipeWire drop-in SHALL create a null sink named `vncd` and make it the default sink. The image SHALL NOT need `/dev/dri`, `/dev/snd` or a kernel module.
 
 #### Scenario: Unsupported base
 - **WHEN** the image is built with `BASE_IMAGE=debian:13` and `FLAVOR=labwc`
@@ -73,6 +73,10 @@ The `labwc` flavor SHALL be built on `ubuntu:26.04` only; on any other base the 
 #### Scenario: Native Wayland browser
 - **WHEN** Chromium is started from the panel
 - **THEN** its process runs with `--ozone-platform=wayland` and its window appears in the panel's task list
+
+#### Scenario: Yaru theme
+- **WHEN** a GTK program asks GSettings for `org.gnome.desktop.interface gtk-theme`
+- **THEN** the theme is `Yaru`
 
 #### Scenario: X11 program
 - **WHEN** `xeyes` or another X11 program is started in the terminal

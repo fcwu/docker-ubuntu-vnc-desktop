@@ -1,0 +1,21 @@
+# Window decorations in the colours of Ubuntu's Yaru theme. Users override
+# them in ~/.config/labwc/themerc-override.
+border.width: 1
+padding.height: 6
+window.active.border.color: #d6d6d6
+window.inactive.border.color: #e0e0e0
+window.active.title.bg.color: #ebebeb
+window.inactive.title.bg.color: #fafafa
+window.active.label.text.color: #3d3d3d
+window.inactive.label.text.color: #8f8f8f
+window.label.text.justify: center
+window.active.button.unpressed.image.color: #3d3d3d
+window.inactive.button.unpressed.image.color: #8f8f8f
+menu.items.bg.color: #fafafa
+menu.items.text.color: #3d3d3d
+menu.items.active.bg.color: #e95420
+menu.items.active.text.color: #ffffff
+menu.separator.color: #e0e0e0
+osd.bg.color: #fafafa
+osd.border.color: #d6d6d6
+osd.label.text.color: #3d3d3d

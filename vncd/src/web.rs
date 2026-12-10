@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -22,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tower::{Layer, ServiceExt as _};
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{info, warn};
 
 use crate::agent::{self, Bounds, InputRequest};
@@ -127,7 +129,13 @@ pub fn app(
     let ctx = Ctx {
         state: state.clone(),
     };
-    let frontend = ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true);
+    // no-cache makes browsers check Last-Modified, so an upgraded image's
+    // pages and scripts take effect on the next load.
+    let frontend = SetResponseHeaderLayer::overriding(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    )
+    .layer(ServeDir::new(&state.cfg.frontend_dir).append_index_html_on_directories(true));
     let agent_routes = Router::new()
         .route("/api/screenshot", get(api_screenshot))
         .route("/api/input", post(api_input))
@@ -147,6 +155,7 @@ pub fn app(
         .route("/resize", get(resize))
         .route("/websockify", get(websockify))
         .route("/api/clipboard", get(clipboard_ws))
+        .route("/api/webrtc", get(webrtc_ws))
         .route(
             "/api/upload",
             post(api_upload).layer(DefaultBodyLimit::disable()),
@@ -232,6 +241,105 @@ async fn resize(State(ctx): State<Ctx>) -> Html<&'static str> {
         "<html><head><script type=\"text/javascript\">var h=window.location.href;\
          window.location.href=h.substring(0,h.length-6);</script></head></html>",
     )
+}
+
+/// WebRTC signaling: each text message from the browser is an SDP offer,
+/// answered with an SDP answer. Peers made on this connection go away when
+/// it closes.
+async fn webrtc_ws(
+    State(ctx): State<Ctx>,
+    headers: HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    if !ctx.state.cfg.desktop.is_wayland() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(webrtc) = ctx.state.webrtc() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "WebRTC is off: WEBRTC_PORT could not be bound",
+        )
+            .into_response();
+    };
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site")
+    {
+        warn!("webrtc: refusing a cross-site request");
+        return (StatusCode::FORBIDDEN, "cross-site request").into_response();
+    }
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(r) => return r.into_response(),
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let fixed = ctx.state.cfg.webrtc_host.clone();
+    ws.on_upgrade(move |ws| webrtc_session(ws, webrtc, fixed, host))
+}
+
+async fn webrtc_session(
+    mut ws: WebSocket,
+    webrtc: Arc<crate::webrtc::WebRtc>,
+    fixed: Option<String>,
+    host: Option<String>,
+) {
+    let mut peers = Vec::new();
+    while let Some(Ok(msg)) = ws.recv().await {
+        let text = match msg {
+            Message::Text(t) => t,
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        let reply = match serde_json::from_str::<str0m::change::SdpOffer>(&text) {
+            Err(_) => json!({ "error": "expected an SDP offer" }),
+            Ok(offer) => {
+                let (fixed, host) = (fixed.clone(), host.clone());
+                let ip = tokio::task::spawn_blocking(move || {
+                    crate::webrtc::candidate::candidate_ip(
+                        fixed.as_deref(),
+                        host.as_deref(),
+                        |name| {
+                            use std::net::ToSocketAddrs;
+                            (name, 0)
+                                .to_socket_addrs()
+                                .map(|a| a.map(|s| s.ip()).collect())
+                                .unwrap_or_default()
+                        },
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+                match ip {
+                    None => {
+                        json!({ "error": "cannot tell the address for the ICE candidate; set WEBRTC_HOST" })
+                    }
+                    Some(ip) => {
+                        match webrtc.add_peer(offer, std::net::SocketAddr::new(ip, webrtc.port())) {
+                            Ok((id, answer)) => {
+                                peers.push(id);
+                                serde_json::to_value(&answer).unwrap_or_default()
+                            }
+                            Err(e) => json!({ "error": format!("{e:#}") }),
+                        }
+                    }
+                }
+            }
+        };
+        if ws
+            .send(Message::Text(reply.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    for id in peers {
+        webrtc.remove_peer(id);
+    }
 }
 
 async fn clipboard_ws(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
@@ -419,6 +527,8 @@ async fn type_guard(req: Request, next: Next) -> Response {
 
 /// Most characters one `/api/type` request may hold.
 const MAX_TYPE_CHARS: usize = 4096;
+/// Quiet time on VNC connections before `/api/type` types in labwc.
+const VNC_QUIET: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
 struct TypeRequest {
@@ -447,9 +557,13 @@ async fn api_type(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
     };
     if !syms.is_empty() {
+        if ctx.state.cfg.desktop.is_wayland() {
+            // VNC keys reach labwc through wayvnc, this text through vncd,
+            // with no order between them.
+            ctx.state.vnc_quiet(VNC_QUIET).await;
+        }
         let agent = ctx.state.agent.clone();
-        let steps = [agent::Step::Text(syms)];
-        if let Err(e) = blocking(move || agent.run(&steps)).await {
+        if let Err(e) = blocking(move || agent.type_text(syms, &req.text)).await {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
     }
@@ -550,11 +664,12 @@ async fn api_upload(
     }
 }
 
-async fn websockify(ws: WebSocketUpgrade) -> Response {
-    ws.protocols(["binary"]).on_upgrade(bridge)
+async fn websockify(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["binary"])
+        .on_upgrade(move |ws| bridge(ws, ctx.state))
 }
 
-async fn bridge(ws: WebSocket) {
+async fn bridge(ws: WebSocket, state: Arc<AppState>) {
     let tcp = match TcpStream::connect(("127.0.0.1", VNC_PORT)).await {
         Ok(t) => t,
         Err(e) => {
@@ -569,6 +684,7 @@ async fn bridge(ws: WebSocket) {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Binary(b) => {
+                    state.note_vnc_input();
                     if tcp_wr.write_all(&b).await.is_err() {
                         break;
                     }
@@ -675,6 +791,16 @@ impl Drop for KillOnDrop {
 }
 
 async fn live_flv(State(ctx): State<Ctx>) -> Response {
+    if ctx.state.cfg.desktop.is_wayland() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": 503,
+                "errorMessage": "the labwc desktop streams over WebRTC, not /api/live.flv"
+            })),
+        )
+            .into_response();
+    }
     let Some(ffmpeg) = ctx.state.cfg.ffmpeg.clone() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -896,6 +1022,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn static_files_are_revalidated() {
+        // Without Cache-Control a browser keeps the noVNC hook of an older
+        // image after an upgrade.
+        let (state, _, _d) = setup(&[]);
+        let res = app(state, None)
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+    }
+
+    #[tokio::test]
     async fn basic_auth() {
         let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
         let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
@@ -964,6 +1102,160 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wayland_size_comes_back_after_a_crash() {
+        let res = Resolution {
+            width: 900,
+            height: 600,
+        };
+        for (desktop, restored) in [("labwc", true), ("xfce4", false)] {
+            let (state, fake, _d) = setup(&[("VNCD_DESKTOP", desktop)]);
+            state.health_tick().await;
+            state.reset(Some(res), Duration::ZERO).await;
+            fake.resizes.lock().unwrap().clear();
+            // labwc crashed and the supervisor started it again at 1280x720.
+            fake.healthy.store(false, Ordering::SeqCst);
+            state.health_tick().await;
+            fake.healthy.store(true, Ordering::SeqCst);
+            // A browser polling /api/state sees the change first.
+            state.refresh_health();
+            state.health_tick().await;
+            state.health_tick().await;
+            let want: &[Resolution] = if restored { &[res] } else { &[] };
+            assert_eq!(*fake.resizes.lock().unwrap(), want, "{desktop}");
+        }
+    }
+
+    async fn status_with(
+        svc: &axum::routing::RouterIntoService<Body>,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> StatusCode {
+        let mut req = Request::builder().uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        svc.clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    const UPGRADE: [(&str, &str); 4] = [
+        ("connection", "upgrade"),
+        ("upgrade", "websocket"),
+        ("sec-websocket-version", "13"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+    ];
+
+    fn labwc_with_webrtc(extra: &[(&str, &str)]) -> (Arc<AppState>, tempfile::TempDir) {
+        let mut vars = vec![("VNCD_DESKTOP", "labwc")];
+        vars.extend_from_slice(extra);
+        let (state, _fake, d) = setup(&vars);
+        state.set_webrtc(crate::webrtc::WebRtc::bind(0).unwrap());
+        (state, d)
+    }
+
+    #[tokio::test]
+    async fn webrtc_endpoint_guards() {
+        let (x11, _f, _d) = setup(&[]);
+        assert_eq!(
+            status_with(&app(x11, None), "/api/webrtc", &UPGRADE).await,
+            StatusCode::NOT_FOUND
+        );
+
+        let (unbound, _f2, _d2) = setup(&[("VNCD_DESKTOP", "labwc")]);
+        assert_eq!(
+            status_with(&app(unbound, None), "/api/webrtc", &UPGRADE).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let (state, _d3) = labwc_with_webrtc(&[]);
+        let svc = app(state, None);
+        let mut cross = UPGRADE.to_vec();
+        cross.push(("sec-fetch-site", "cross-site"));
+        assert_eq!(
+            status_with(&svc, "/api/webrtc", &cross).await,
+            StatusCode::FORBIDDEN
+        );
+        // Past the guards; a oneshot request cannot finish the upgrade
+        // (webrtc_signaling does).
+        assert_eq!(
+            status_with(&svc, "/api/webrtc", &UPGRADE).await,
+            StatusCode::UPGRADE_REQUIRED
+        );
+
+        let (state, _d4) = labwc_with_webrtc(&[("HTTP_PASSWORD", "pw")]);
+        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        assert_eq!(
+            status_with(&public, "/api/webrtc", &UPGRADE).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn webrtc_state_flags() {
+        let ff = fake_ffmpeg_dir();
+        let path = ff.path().display().to_string();
+        let (state, _d) = labwc_with_webrtc(&[("PATH", &path)]);
+        let c = state.snapshot().config;
+        assert!(c.webrtc_available);
+        assert!(!c.video_available, "?video is for the X11 flavors");
+        let (x11, _f, _d2) = setup(&[("PATH", &path)]);
+        let c = x11.snapshot().config;
+        assert!(!c.webrtc_available);
+        assert!(c.video_available);
+    }
+
+    #[tokio::test]
+    async fn webrtc_signaling() {
+        use str0m::media::{Direction, MediaKind};
+        let (state, _d) = labwc_with_webrtc(&[("RELATIVE_URL_ROOT", "approot")]);
+        let port = state.webrtc().unwrap().port();
+        let addr = serve(app(state.clone(), None)).await;
+
+        let mut client = str0m::Rtc::new(std::time::Instant::now());
+        let mut change = client.sdp_api();
+        change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+        let (offer, pending) = change.apply().unwrap();
+
+        let mut ws = ws_connect(addr, "/approot/api/webrtc").await;
+        ws_send(&mut ws, &serde_json::to_string(&offer).unwrap()).await;
+        let answer = ws_next(&mut ws).await;
+        assert_eq!(answer["type"], "answer");
+        let sdp = answer["sdp"].as_str().unwrap();
+        // The test connects to 127.0.0.1, so that is the Host header.
+        assert!(sdp.contains(&format!("127.0.0.1 {port} typ host")), "{sdp}");
+        assert!(sdp.contains("a=ice-lite"), "{sdp}");
+        let answer: str0m::change::SdpAnswer = serde_json::from_value(answer).unwrap();
+        client.sdp_api().accept_answer(pending, answer).unwrap();
+
+        ws_send(&mut ws, "not an offer").await;
+        assert!(ws_next(&mut ws).await["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn vnc_username_for_wayvnc() {
+        async fn config(vars: &[(&str, &str)]) -> serde_json::Value {
+            let (state, _fake, _d) = setup(vars);
+            let (_, body) = get(&app(state, None), "/api/state?id=-1", None).await;
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]["config"].clone()
+        }
+        let labwc = [("VNCD_DESKTOP", "labwc"), ("USER", "doro")];
+        let with_pw = [labwc[0], labwc[1], ("VNC_PASSWORD", "pw")];
+        // wayvnc's Apple Remote Desktop security asks for a user name.
+        assert_eq!(config(&with_pw).await["vncUsername"], "doro");
+        assert!(config(&labwc).await.get("vncUsername").is_none());
+        assert!(
+            config(&[("USER", "doro"), ("VNC_PASSWORD", "pw")])
+                .await
+                .get("vncUsername")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn video_without_ffmpeg() {
         let (state, _fake, _d) = setup(&[("PATH", "/nonexistent")]);
         let svc = app(state, None);
@@ -973,6 +1265,21 @@ mod tests {
         let (status, body) = get(&svc, "/api/live.flv", None).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("VIDEO=true"));
+    }
+
+    #[tokio::test]
+    async fn no_flv_video_on_labwc() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        std::fs::write(&ffmpeg, "").unwrap();
+        std::fs::set_permissions(&ffmpeg, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let path = dir.path().to_str().unwrap();
+        let (state, _fake, _d) = setup(&[("VNCD_DESKTOP", "labwc"), ("PATH", path)]);
+        assert!(state.cfg.ffmpeg.is_some());
+        let (status, body) = get(&app(state, None), "/api/live.flv", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("WebRTC"));
     }
 
     #[tokio::test]
@@ -1174,10 +1481,10 @@ mod tests {
                     id: 7,
                     title: "終端機".into(),
                     class: "Term".into(),
-                    x: 0,
-                    y: 0,
-                    width: 640,
-                    height: 480,
+                    x: Some(0),
+                    y: Some(0),
+                    width: Some(640),
+                    height: Some(480),
                 }],
             })
         }
@@ -1286,6 +1593,18 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(agent.steps.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn vnc_quiet_after_vnc_input() {
+        let (state, _, _d) = setup(&[]);
+        let t = tokio::time::Instant::now();
+        state.vnc_quiet(VNC_QUIET).await;
+        assert_eq!(t.elapsed(), Duration::ZERO);
+        state.note_vnc_input();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        state.vnc_quiet(VNC_QUIET).await;
+        assert_eq!(t.elapsed(), VNC_QUIET);
     }
 
     #[tokio::test]

@@ -67,6 +67,8 @@ pub enum Desktop {
     Xfce4,
     /// GNOME Shell on X11 (Ubuntu session on Ubuntu).
     Gnome,
+    /// labwc on the wlroots headless backend, served by wayvnc.
+    Labwc,
 }
 
 impl Desktop {
@@ -74,8 +76,14 @@ impl Desktop {
         match s.trim().to_ascii_lowercase().as_str() {
             "xfce" | "xfce4" => Ok(Self::Xfce4),
             "gnome" => Ok(Self::Gnome),
-            other => bail!("unknown desktop {other:?}, expected xfce4 or gnome"),
+            "labwc" => Ok(Self::Labwc),
+            other => bail!("unknown desktop {other:?}, expected xfce4, gnome or labwc"),
         }
+    }
+
+    /// The desktop runs on a Wayland compositor instead of Xvnc.
+    pub fn is_wayland(self) -> bool {
+        self == Self::Labwc
     }
 }
 
@@ -97,6 +105,10 @@ pub struct Config {
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
     pub http_port: u16,
+    /// UDP port shared by every WebRTC peer (labwc flavor).
+    pub webrtc_port: u16,
+    /// Address put in the ICE candidate instead of the request's host.
+    pub webrtc_host: Option<String>,
     /// `SSL_PORT` was set. Built-in HTTPS was removed; it only triggers
     /// a startup warning.
     pub ssl_port_set: bool,
@@ -163,6 +175,10 @@ impl Config {
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
             http_port: port("HTTP_PORT")?.unwrap_or(80),
+            webrtc_port: port("WEBRTC_PORT")?.unwrap_or(8443),
+            webrtc_host: get("WEBRTC_HOST")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             ssl_port_set: get("SSL_PORT").is_some(),
             http_password: get("HTTP_PASSWORD"),
             relative_url_root,
@@ -207,6 +223,15 @@ impl Config {
         self.x11vnc_args_set.then(|| {
             "X11VNC_ARGS is set, but x11vnc was replaced by TigerVNC Xvnc: X11VNC_ARGS is \
              ignored. Put Xvnc options in XVNC_ARGS instead"
+                .to_string()
+        })
+    }
+
+    /// wayvnc takes no Xvnc options, so the labwc flavor ignores `XVNC_ARGS`.
+    pub fn ignored_xvnc_args_warning(&self) -> Option<String> {
+        (self.desktop.is_wayland() && !self.xvnc_args.is_empty()).then(|| {
+            "XVNC_ARGS is set, but the labwc flavor runs wayvnc instead of Xvnc: XVNC_ARGS is \
+             ignored"
                 .to_string()
         })
     }
@@ -292,6 +317,52 @@ mod tests {
         assert_eq!(c.removed_x11vnc_warning(), None);
         assert_eq!(c.alsa_capture_device(), "hw:2,1");
         assert!(!c.agent_api);
+    }
+
+    #[test]
+    fn xvnc_args_are_ignored_on_wayland() {
+        let c = cfg(&[("VNCD_DESKTOP", "labwc"), ("XVNC_ARGS", "-ZlibLevel 1")]).unwrap();
+        let w = c.ignored_xvnc_args_warning().unwrap();
+        assert!(w.contains("XVNC_ARGS") && w.contains("labwc"), "{w}");
+        assert_eq!(
+            cfg(&[("VNCD_DESKTOP", "labwc")])
+                .unwrap()
+                .ignored_xvnc_args_warning(),
+            None
+        );
+        assert_eq!(
+            cfg(&[("XVNC_ARGS", "-ZlibLevel 1")])
+                .unwrap()
+                .ignored_xvnc_args_warning(),
+            None
+        );
+    }
+
+    #[test]
+    fn webrtc_settings() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.webrtc_port, 8443);
+        assert_eq!(c.webrtc_host, None);
+        let c = cfg(&[("WEBRTC_PORT", "9000"), ("WEBRTC_HOST", " desk.example ")]).unwrap();
+        assert_eq!(c.webrtc_port, 9000);
+        assert_eq!(c.webrtc_host.as_deref(), Some("desk.example"));
+        assert_eq!(cfg(&[("WEBRTC_HOST", "")]).unwrap().webrtc_host, None);
+        let e = cfg(&[("WEBRTC_PORT", "udp")]).unwrap_err().to_string();
+        assert!(e.contains("WEBRTC_PORT"), "{e}");
+    }
+
+    #[test]
+    fn desktops() {
+        assert_eq!(Desktop::parse("xfce4").unwrap(), Desktop::Xfce4);
+        assert_eq!(Desktop::parse("GNOME").unwrap(), Desktop::Gnome);
+        assert_eq!(Desktop::parse("labwc").unwrap(), Desktop::Labwc);
+        assert!(Desktop::Labwc.is_wayland());
+        assert!(!Desktop::Xfce4.is_wayland() && !Desktop::Gnome.is_wayland());
+        let e = Desktop::parse("lxde").unwrap_err().to_string();
+        assert!(
+            e.contains("xfce4") && e.contains("gnome") && e.contains("labwc"),
+            "{e}"
+        );
     }
 
     #[test]

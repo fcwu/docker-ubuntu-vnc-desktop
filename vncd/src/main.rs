@@ -13,6 +13,12 @@ mod state;
 mod supervisor;
 mod upload;
 mod web;
+mod webrtc;
+mod wlagent;
+mod wlclip;
+mod wlime;
+mod wlkeys;
+mod wlrandr;
 mod xagent;
 mod xclip;
 mod xrandr;
@@ -90,6 +96,9 @@ fn run() -> Result<()> {
     if let Some(w) = cfg.removed_https_warning() {
         warn!("{w}");
     }
+    if let Some(w) = cfg.ignored_xvnc_args_warning() {
+        warn!("{w}");
+    }
     if let Some(w) = cfg.removed_x11vnc_warning() {
         warn!("{w}");
     }
@@ -104,13 +113,39 @@ fn run() -> Result<()> {
     rt.block_on(serve(cfg, password_file))
 }
 
+/// Bind the WebRTC port and run capture and encoders while peers watch.
+/// Without it the desktop still works over VNC.
+fn start_webrtc(cfg: &Config, state: &Arc<AppState>) {
+    let Some(ffmpeg) = cfg.ffmpeg.clone() else {
+        warn!("WebRTC is off: ffmpeg is not installed");
+        return;
+    };
+    match webrtc::WebRtc::bind(cfg.webrtc_port) {
+        Ok(w) => {
+            info!("WebRTC on UDP port {}", w.port());
+            webrtc::media::spawn(
+                w.clone(),
+                webrtc::media::Settings {
+                    ffmpeg,
+                    wayland_socket: programs::wayland_socket(cfg),
+                    runtime_dir: cfg.runtime_dir(),
+                    user: cfg.user.clone(),
+                },
+            );
+            state.set_webrtc(w);
+        }
+        Err(e) => warn!("WebRTC is off, the desktop shows through VNC only: {e:#}"),
+    }
+}
+
 async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result<()> {
     procs::become_subreaper();
     procs::start_reaper()?;
 
     let mut specs = programs::x_group(&cfg, cfg.initial_resolution(), password_file.as_deref());
-    let extra = conf_d::load_dir(&cfg.extra_program_dir);
-    for p in &extra {
+    let mut extra = conf_d::load_dir(&cfg.extra_program_dir);
+    for p in &mut extra {
+        programs::extra_program_env(&cfg, p);
         info!(
             "extra program {} from {}",
             p.name,
@@ -125,12 +160,30 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
         sup: sup.clone(),
         password_file,
     });
-    let state = AppState::new(cfg.clone(), desktop);
+    let ime = Arc::new(wlime::Ime::default());
+    let state = if cfg.desktop.is_wayland() {
+        let agent = wlagent::WlAgent::new(programs::wayland_socket(&cfg), Some(ime.clone()));
+        AppState::with_agent(cfg.clone(), desktop, Arc::new(agent))
+    } else {
+        AppState::new(cfg.clone(), desktop)
+    };
     state::spawn_health_monitor(state.clone());
-    xclip::spawn(state.clipboard.clone());
+    if !cfg.desktop.is_wayland() {
+        xclip::spawn(state.clipboard.clone());
+    }
 
     start_listeners(&cfg, state.clone()).await?;
     sup.start_all().await;
+    if cfg.desktop.is_wayland() {
+        start_webrtc(&cfg, &state);
+        // The Wayland socket exists once start_all returns.
+        wlclip::spawn(state.clipboard.clone(), programs::wayland_socket(&cfg));
+        wlime::spawn(ime, programs::wayland_socket(&cfg));
+        let res = cfg.initial_resolution();
+        if let Err(e) = state.desktop.resize(res).await {
+            warn!("cannot set the screen to {res}: {e:#}");
+        }
+    }
     info!("desktop started");
 
     wait_for_shutdown().await;

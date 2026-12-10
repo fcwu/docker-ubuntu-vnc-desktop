@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use nix::unistd::{Gid, Group, Uid, User, chown};
 use tracing::{info, warn};
 
-use crate::config::{Config, Desktop};
+use crate::config::{Config, Desktop, VNC_PORT};
 use crate::programs::VNC_PASSWORD_FILE;
 
 const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", ".asoundrc"];
@@ -33,6 +33,10 @@ pub fn run(cfg: &Config) -> Result<Option<PathBuf>> {
     {
         warn!("cannot hand /dev/snd to group adm: {e:#}");
     }
+    if cfg.desktop.is_wayland() {
+        let _ = fs::remove_file(VNC_PASSWORD_FILE);
+        return write_wayvnc_config(cfg, uid, gid).map(Some);
+    }
     let pw = match &cfg.vnc_password {
         Some(p) => Some(write_vnc_password(p)?),
         None => {
@@ -41,6 +45,38 @@ pub fn run(cfg: &Config) -> Result<Option<PathBuf>> {
         }
     };
     Ok(pw)
+}
+
+/// wayvnc's config: the VNC port on all addresses and, with a password, the
+/// desktop user's name and that password. wayvnc has no VncAuth; with
+/// `relax_encryption` it adds Apple Remote Desktop security, the one noVNC
+/// supports, to its RSA-AES types.
+fn wayvnc_config(user: &str, password: Option<&str>) -> Result<String> {
+    let mut c = format!("address=0.0.0.0\nport={VNC_PORT}\n");
+    if let Some(p) = password {
+        if p.contains(['\n', '\r']) {
+            bail!("VNC_PASSWORD must not contain a line break");
+        }
+        c.push_str(&format!(
+            "enable_auth=true\nusername={user}\npassword={p}\nrelax_encryption=true\n"
+        ));
+    }
+    Ok(c)
+}
+
+/// Written to the runtime directory, which only the desktop user can enter.
+fn write_wayvnc_config(cfg: &Config, uid: Uid, gid: Gid) -> Result<PathBuf> {
+    let path = cfg.runtime_dir().join("wayvnc.config");
+    let _ = fs::remove_file(&path);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    f.write_all(wayvnc_config(&cfg.user, cfg.vnc_password.as_deref())?.as_bytes())?;
+    chown(&path, Some(uid), Some(gid))?;
+    Ok(path)
 }
 
 fn ids(user: &str) -> Result<(Uid, Gid)> {
@@ -105,7 +141,8 @@ fn prepare_home(cfg: &Config, uid: Uid, gid: Gid) -> Result<()> {
         }
     }
     match cfg.desktop {
-        Desktop::Xfce4 => {}
+        // The wlroots headless backend needs no seat, so labwc needs no logind.
+        Desktop::Xfce4 | Desktop::Labwc => {}
         // gnome-shell uses logind when /run/systemd/seats exists, and
         // crashes when logind does not answer. The systemd package creates
         // the directory at build time and /run is part of the image.
@@ -184,6 +221,38 @@ mod tests {
 
     /// Expected bytes come from `x11vnc -storepasswd`; TigerVNC reads the
     /// same format.
+    #[test]
+    fn wayvnc_config_with_password() {
+        let c = wayvnc_config("doro", Some("s3cr=t")).unwrap();
+        let lines: Vec<&str> = c.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "address=0.0.0.0",
+                "port=5900",
+                "enable_auth=true",
+                "username=doro",
+                "password=s3cr=t",
+                "relax_encryption=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn wayvnc_config_without_password() {
+        let c = wayvnc_config("root", None).unwrap();
+        assert_eq!(
+            c.lines().collect::<Vec<_>>(),
+            ["address=0.0.0.0", "port=5900"]
+        );
+    }
+
+    #[test]
+    fn wayvnc_password_on_one_line() {
+        assert!(wayvnc_config("doro", Some("a\nenable_auth=false")).is_err());
+        assert!(wayvnc_config("doro", Some("a\rb")).is_err());
+    }
+
     #[test]
     fn vnc_password_file_matches_x11vnc() {
         assert_eq!(hex(&vnc_password_bytes("secret")), "2e2dbf576eb06c9e");

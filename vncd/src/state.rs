@@ -15,6 +15,8 @@ use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
 use crate::supervisor::Supervisor;
+use crate::webrtc::WebRtc;
+use crate::wlrandr;
 use crate::xagent::XAgent;
 use crate::xrandr;
 
@@ -43,11 +45,48 @@ impl Desktop for SupervisedDesktop {
         Box::pin(async move {
             let specs = programs::x_group(&self.cfg, res, self.password_file.as_deref());
             self.sup.restart_x_group(specs).await;
+            // labwc's headless output always starts at 1280x720.
+            if self.cfg.desktop.is_wayland()
+                && let Err(e) = resize_wayland(&self.cfg, res).await
+            {
+                warn!("cannot set the screen to {res}: {e:#}");
+            }
         })
     }
 
     fn resize(&self, res: Resolution) -> futures_util::future::BoxFuture<'_, anyhow::Result<()>> {
-        Box::pin(resize_live(res))
+        if self.cfg.desktop.is_wayland() {
+            Box::pin(resize_wayland(&self.cfg, res))
+        } else {
+            Box::pin(resize_live(res))
+        }
+    }
+}
+
+async fn wlr_randr(cfg: &Config, args: &[String]) -> anyhow::Result<String> {
+    let mut cmd = Command::new("wlr-randr");
+    cmd.args(args)
+        .env("XDG_RUNTIME_DIR", cfg.runtime_dir())
+        .env("WAYLAND_DISPLAY", programs::WAYLAND_DISPLAY);
+    let (code, out) = procs::output(&mut cmd, XRANDR_TIMEOUT).await?;
+    if code != 0 {
+        anyhow::bail!("wlr-randr {} exited with {code}", args.join(" "));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+async fn query_output(cfg: &Config) -> anyhow::Result<wlrandr::Output> {
+    let text = wlr_randr(cfg, &["--json".to_string()]).await?;
+    wlrandr::parse(&text).ok_or_else(|| anyhow::anyhow!("cannot parse wlr-randr output: {text}"))
+}
+
+/// labwc applies a custom mode at once and keeps it; no retry is needed.
+async fn resize_wayland(cfg: &Config, res: Resolution) -> anyhow::Result<()> {
+    let output = query_output(cfg).await?;
+    wlr_randr(cfg, &wlrandr::plan(&output, res)).await?;
+    match query_output(cfg).await?.current {
+        Some(now) if now == res => Ok(()),
+        now => anyhow::bail!("the screen is {now:?} after resizing to {res}"),
     }
 }
 
@@ -96,11 +135,17 @@ pub struct AppState {
     pub clipboard: Arc<ClipboardHub>,
     /// Screenshots and input for the agent API.
     pub agent: Arc<dyn Agent>,
+    /// The WebRTC socket, in the labwc flavor when its port could be bound.
+    webrtc: std::sync::OnceLock<Arc<WebRtc>>,
     event: watch::Sender<u64>,
     resolution: Mutex<Resolution>,
     size_changed_count: AtomicU32,
     health: AtomicBool,
+    /// labwc came back after a restart and needs its size again.
+    size_lost: AtomicBool,
     restart_lock: tokio::sync::Mutex<()>,
+    /// When `/websockify` last forwarded bytes from a VNC client.
+    vnc_input: Mutex<Option<tokio::time::Instant>>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -108,8 +153,14 @@ pub struct AppState {
 pub struct StateConfig {
     pub fixed_resolution: bool,
     pub size_changed_count: u32,
-    /// ffmpeg is installed, so `?video` can play `/api/live.flv`.
+    /// ffmpeg is installed in an X11 flavor, so `?video` can play
+    /// `/api/live.flv`.
     pub video_available: bool,
+    /// The labwc flavor streams over WebRTC (`/api/webrtc`).
+    pub webrtc_available: bool,
+    /// The user name wayvnc asks for, in the labwc flavor with a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vnc_username: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -138,11 +189,38 @@ impl AppState {
             desktop,
             clipboard: ClipboardHub::new(),
             agent,
+            webrtc: std::sync::OnceLock::new(),
             event,
             size_changed_count: AtomicU32::new(0),
             health: AtomicBool::new(false),
+            size_lost: AtomicBool::new(false),
             restart_lock: tokio::sync::Mutex::new(()),
+            vnc_input: Mutex::new(None),
         })
+    }
+
+    pub fn note_vnc_input(&self) {
+        *self.vnc_input.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(tokio::time::Instant::now());
+    }
+
+    /// Wait until `gap` has passed since the last VNC client bytes.
+    pub async fn vnc_quiet(&self, gap: Duration) {
+        loop {
+            let last = *self.vnc_input.lock().unwrap_or_else(|e| e.into_inner());
+            match last {
+                Some(t) if t.elapsed() < gap => tokio::time::sleep_until(t + gap).await,
+                _ => return,
+            }
+        }
+    }
+
+    pub fn set_webrtc(&self, w: Arc<WebRtc>) {
+        let _ = self.webrtc.set(w);
+    }
+
+    pub fn webrtc(&self) -> Option<Arc<WebRtc>> {
+        self.webrtc.get().cloned()
     }
 
     pub fn event_id(&self) -> u64 {
@@ -169,9 +247,30 @@ impl AppState {
         let now = self.desktop.healthy();
         if self.health.swap(now, Ordering::SeqCst) != now {
             info!("health changed to {now}");
+            if now && self.cfg.desktop.is_wayland() {
+                self.size_lost.store(true, Ordering::SeqCst);
+            }
             self.notify();
         }
         now
+    }
+
+    /// One health check. labwc's headless output starts at 1280x720 whenever
+    /// the supervisor restarts labwc, so a Wayland desktop that is healthy
+    /// again gets its size back. A reset in progress sets the size itself.
+    pub async fn health_tick(&self) {
+        self.refresh_health();
+        if !self.size_lost.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(_guard) = self.restart_lock.try_lock() else {
+            return;
+        };
+        self.size_lost.store(false, Ordering::SeqCst);
+        let res = *self.resolution.lock().unwrap();
+        if let Err(e) = self.desktop.resize(res).await {
+            warn!("cannot set the screen back to {res}: {e:#}");
+        }
     }
 
     pub fn snapshot(&self) -> StateData {
@@ -183,7 +282,10 @@ impl AppState {
             config: StateConfig {
                 fixed_resolution: self.cfg.resolution.is_some(),
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
-                video_available: self.cfg.ffmpeg.is_some(),
+                video_available: self.cfg.ffmpeg.is_some() && !self.cfg.desktop.is_wayland(),
+                webrtc_available: self.webrtc().is_some(),
+                vnc_username: (self.cfg.desktop.is_wayland() && self.cfg.vnc_password.is_some())
+                    .then(|| self.cfg.user.clone()),
             },
         }
     }
@@ -240,7 +342,7 @@ pub fn spawn_health_monitor(state: Arc<AppState>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
-            state.refresh_health();
+            state.health_tick().await;
         }
     });
 }

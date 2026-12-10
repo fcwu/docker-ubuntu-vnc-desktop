@@ -10,11 +10,11 @@
 - [x] 2.1 `AGENT_API` config; verify unit tests
 - [x] 2.2 `/api/screenshot`, `/api/input`, `/api/windows` with the agent guard (404 when off, Origin check, JSON content type, auth, `RELATIVE_URL_ROOT`); verify in-process tests with a fake agent
 - [x] 2.3 MCP endpoint: `initialize`, `ping`, `tools/list`, `tools/call`, notifications, errors; verify in-process tests
-- [ ] 2.4 Verify `cargo build --release` for musl succeeds (glibc release builds; the musl target was not installable in the authoring environment, CI covers it)
+- [x] 2.4 Verify the musl build: `make test` and `make lint` pass in `rust:1-alpine`, and the image build compiles the static binary
 
 ## 3. Docs and checks
 
 - [x] 3.1 README agent API section with `claude mcp add`; ARCHITECTURE API table
 - [x] 3.2 Verify the MCP endpoint end to end against Xvfb with a real MCP client handshake
 - [x] 3.3 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass; `openspec validate agent-api` passes
-- [ ] 3.4 Verify in the built image on xfce4 and gnome flavors (needs Docker; not possible in the authoring environment)
+- [x] 3.4 Verify in the built image on xfce4 and gnome flavors (ubuntu:24.04, arm64): typing `aA中文 hi!測` into a terminal through `/api/input` writes the same text, a click at the window centre from `/api/windows` focuses it, Origin/content type/auth return 403/415/401, and MCP `initialize`, `tools/list` and `tools/call` work

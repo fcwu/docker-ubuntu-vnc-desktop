@@ -181,11 +181,13 @@ The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
 
 ## Screen Resolution
 
-The Resolution of virtual desktop adapts browser window size when first connecting the server.
+The desktop takes the size of the browser window when the page opens, and follows the window when it changes size: half a second after you stop resizing, the desktop changes to the new size. Open windows stay, the panel or dock moves to the new edge, and the client keeps its connection. If the live resize fails, the desktop restarts at the new size instead, which closes open windows.
 
-After resizing the browser window, click the **Fit desktop to window** button in the noVNC control bar on the left (below the full screen button). The desktop changes to the size of the window at once: open windows stay, the panel or dock moves to the new edge, and the client keeps its connection. Opening `http://127.0.0.1:6080/resize` or calling `/api/reset?w=WIDTH&h=HEIGHT` resizes the same way. If the live resize fails, the desktop restarts at the new size instead, which closes open windows.
+To keep the desktop size when the window changes, turn off **Resize desktop with window** in the noVNC Settings panel (the gear in the control bar on the left). The browser remembers the choice. With it off, the **Fit desktop to window** button in the control bar (below the full screen button) resizes the desktop once; opening `http://127.0.0.1:6080/resize` or calling `/api/reset?w=WIDTH&h=HEIGHT` resizes the same way.
 
-You may choose a fixed resolution by passing `RESOLUTION` environment variable; the button is then disabled. For example
+When several browsers show the same container with the setting on, the last window to change size sets the desktop size for all of them. Turn the setting off in the browsers that should only watch.
+
+You may choose a fixed resolution by passing `RESOLUTION` environment variable; the setting and the button are then disabled. For example
 
 ```shell
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop

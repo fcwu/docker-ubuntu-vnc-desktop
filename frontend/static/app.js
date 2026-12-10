@@ -2,8 +2,10 @@
 //
 // Polls /api/state (long polling), asks the server to resize the X screen
 // to the browser window unless RESOLUTION is fixed, keeps the noVNC iframe
-// connected, resizes again when the noVNC "Fit desktop to window" button
-// asks, and optionally plays the FLV stream in video mode.
+// connected, resizes again when the browser window changes size (unless
+// the "Resize desktop with window" setting is off) or the noVNC "Fit
+// desktop to window" button asks, and optionally plays the FLV stream in
+// video mode.
 (function () {
   'use strict';
 
@@ -32,7 +34,17 @@
   let disconnectedSince = null;
   let fixedResolution = null;
   let resizing = false;
+  let resizeAgain = false;
+  let autoTimer = null;
+  let lastAsked = null;   // { w, h, at } of the last resize request
   const RELOAD_AFTER_MS = 5000;
+  // The window size has to hold this long before the desktop follows it.
+  const AUTO_RESIZE_DELAY_MS = 500;
+  // noVNC learns the new screen size a moment after /api/reset returns.
+  const SIZE_SETTLE_MS = 3000;
+  // Shared with vncd-hook.js, which has the same origin: "0" turns
+  // automatic resize off; any other value or none leaves it on.
+  const AUTO_RESIZE_KEY = 'vncd.autoResize';
 
   if (videoMode) {
     videoFrame.style.display = '';
@@ -68,13 +80,55 @@
       location.origin);
   }
 
-  // The user clicked "Fit desktop to window" in noVNC. The X screen changes
-  // size live: noVNC keeps its connection and receives the new size.
-  async function resizeToWindow() {
-    if (resizing || fixedResolution !== false) return;
+  function autoResizeOn() {
+    try {
+      return localStorage.getItem(AUTO_RESIZE_KEY) !== '0';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  // The screen size noVNC shows, or null before it knows one.
+  function screenSize() {
+    try {
+      const get = vncFrame.contentWindow.vncdScreenSize;
+      return typeof get === 'function' ? get() : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function scheduleAutoResize(ms) {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(autoResize, ms === undefined ? AUTO_RESIZE_DELAY_MS : ms);
+  }
+
+  // Follow the browser window when the setting is on and the sizes differ.
+  function autoResize() {
+    if (!autoResizeOn() || fixedResolution !== false || vncState !== 'connected' ||
+        document.hidden) return;
+    const { w, h } = frameSize();
+    if (w < 1 || h < 1) return;
+    const s = screenSize();
+    if (s && s.w === w && s.h === h) return;
+    if (lastAsked && lastAsked.w === w && lastAsked.h === h &&
+        Date.now() - lastAsked.at < SIZE_SETTLE_MS) return;
+    resizeToWindow(true);
+  }
+
+  // The X screen changes size live: noVNC keeps its connection and
+  // receives the new size. quiet is set for automatic resizes, which show
+  // only failures.
+  async function resizeToWindow(quiet) {
+    if (fixedResolution !== false) return;
+    if (resizing) {
+      resizeAgain = true;
+      return;
+    }
     resizing = true;
     const { w, h } = frameSize();
-    showError('Resizing the desktop to ' + w + 'x' + h + '...');
+    lastAsked = { w: w, h: h, at: Date.now() };
+    if (!quiet) showError('Resizing the desktop to ' + w + 'x' + h + '...');
     try {
       const reset = await getJSON('api/reset', { w: w, h: h });
       if (reset.code !== 200) {
@@ -91,6 +145,11 @@
       showError('Resize failed: ' + e.message);
     } finally {
       resizing = false;
+      lastAsked.at = Date.now();
+      if (resizeAgain) {
+        resizeAgain = false;
+        scheduleAutoResize(0);
+      }
     }
   }
 
@@ -169,6 +228,7 @@
       // noVNC follows it without a reload.
       if (!body.data.config.fixedResolution && body.data.config.sizeChangedCount === 0) {
         showError('Resizing the desktop to ' + w + 'x' + h + '...');
+        lastAsked = { w: w, h: h, at: Date.now() };
         const reset = await getJSON('api/reset', { w: w, h: h });
         if (reset.code !== 200) {
           countError();
@@ -202,15 +262,25 @@
       vncState = data.state;
       disconnectedSince = vncState === 'disconnected' ? Date.now() : null;
       tellFrame();
+      if (vncState === 'connected') scheduleAutoResize();
     }
-    if (data.from === 'novnc' && data.action === 'resize' &&
-        event.source === vncFrame.contentWindow && event.origin === location.origin) {
-      resizeToWindow();
+    const fromFrame = event.source === vncFrame.contentWindow && event.origin === location.origin;
+    if (data.from === 'novnc' && data.action === 'resize' && fromFrame) {
+      resizeToWindow(false);
+    }
+    // The setting was switched on: catch up with the window now.
+    if (data.from === 'novnc' && data.autoResize === true && fromFrame) {
+      scheduleAutoResize(0);
     }
     if (data.from === 'flvjs' && data.type === 'event') {
       if (data.eventName === 'onSourceOpen') videoState = 'running';
       else if (data.eventName === 'onSourceClose') videoState = 'stopped';
     }
+  });
+
+  window.addEventListener('resize', () => scheduleAutoResize());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleAutoResize();
   });
 
   // Exposed for debugging and automated checks.

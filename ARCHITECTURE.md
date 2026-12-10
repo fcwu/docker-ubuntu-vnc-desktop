@@ -62,6 +62,8 @@ In the `gnome` flavor on Ubuntu 26.04 the programs are a system D-Bus daemon, `v
 
 ## Resizing
 
+The web client asks for every resize through `api/reset?w=W&h=H` with the size of its noVNC frame: once when the page opens, when the noVNC "Fit desktop to window" button is clicked, and, unless the "Resize desktop with window" setting is off, when the browser window has kept a new size for 500 ms. The setting is kept in the browser's `localStorage` (`vncd.autoResize`), which the client page and the noVNC frame share as they have the same origin. The client sends one request at a time, skips a size noVNC already shows, and waits while the page is hidden. With `RESOLUTION` set it sends none.
+
 Xvnc changes its screen size through RANDR and tells VNC clients the new size (ExtendedDesktopSize), so a resize keeps the desktop session, its windows and the VNC connection. For `api/reset?w=W&h=H`, `vncd` runs `xrandr`: it adds a mode `WxH` to the output if there is none and selects it with `--output --mode`, without `--fb`. GNOME's mutter sometimes puts the output back to its preferred mode right after such an outside change, so `vncd` checks the size 1.5 seconds later and sets it again, up to three times. If that fails, it restarts the X group at the new size. VNC clients cannot resize the screen themselves (`-AcceptSetDesktopSize=0`), so the size in `api/state` stays the real one. Xvfb could not do this: its RANDR maximum is its start size and it has a single mode.
 
 In the `labwc` flavor `vncd` sets a custom mode on labwc's headless output with `wlr-randr`, and wayvnc tells VNC clients the new size; wayvnc runs with `--disable-resizing`. After labwc restarts, its output starts at 1280x720 again, so `vncd` sets the current size once labwc is healthy.

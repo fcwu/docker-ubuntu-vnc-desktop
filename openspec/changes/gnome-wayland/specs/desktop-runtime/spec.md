@@ -134,7 +134,7 @@ For the `gnome` flavor the runtime SHALL start a system D-Bus daemon and the GNO
 - **THEN** the browser client still shows the unlocked desktop
 
 ### Requirement: Text input on Wayland
-In the Wayland flavors `/api/type` SHALL type its text into the focused window, including characters outside the user's keyboard layout. In `labwc` it SHALL use a virtual keyboard, or the input method protocol when the focused program has text input enabled and labwc offers that protocol. In `gnome` on `ubuntu:26.04` it SHALL use Mutter's remote desktop keyboard input. Keys typed through VNC more than 50 ms before a request, and keys typed after it returns, SHALL arrive in order and with the user's layout. No character of the text SHALL be lost, whichever character comes first.
+In the Wayland flavors `/api/type` SHALL type its text into the focused window, including characters outside the user's keyboard layout. In `labwc` it SHALL use a virtual keyboard, or the input method protocol when the focused program has text input enabled and labwc offers that protocol. In `gnome` on `ubuntu:26.04` it SHALL send characters of the keyboard layout as keysyms through Mutter's remote desktop session, and other characters through the GNOME Shell extension that `vncd` ships, which commits them through the shell's input method. Keys typed through VNC more than 50 ms before a request, and keys typed after it returns, SHALL arrive in order and with the user's layout. No character of the text SHALL be lost, whichever character comes first.
 
 #### Scenario: Composed Chinese in Chromium
 - **WHEN** Chromium on Wayland has a text field focused and a client posts `{"text":"中文輸入"}` to `/api/type`
@@ -173,7 +173,7 @@ In `gnome` on `ubuntu:26.04` `vncd` SHALL serve RFB 3.8 on port 5900 with the se
 - **THEN** the VNC server sends no framebuffer data in that time apart from answers to requests whose regions changed
 
 ### Requirement: GNOME on Wayland agent
-In `gnome` on `ubuntu:26.04` `vncd` SHALL implement the agent operations with the same HTTP and MCP interface as the other flavors. Screenshots SHALL come from the screen cast. Pointer input SHALL be in screen pixels and keys and text SHALL go through Mutter's remote desktop session, Chinese text included. The window list SHALL report title, app ID as `class`, the active window, and position and size in screen pixels from GNOME Shell. After GNOME Shell restarts, the next request SHALL work without restarting `vncd`.
+In `gnome` on `ubuntu:26.04` `vncd` SHALL implement the agent operations with the same HTTP and MCP interface as the other flavors. Screenshots SHALL come from the screen cast. Pointer input SHALL be in screen pixels, and keys SHALL go through Mutter's remote desktop session. Text SHALL be typed as `/api/type` types it, Chinese included. The window list SHALL come from the GNOME Shell extension that `vncd` ships and report title, app ID as `class`, the active window, and position and size in screen pixels. After GNOME Shell restarts, the next request SHALL work without restarting `vncd`.
 
 #### Scenario: Typing Chinese on GNOME
 - **WHEN** a terminal has focus and a client sends `{"actions":[{"type":"type","text":"aA中文 hi!測"}]}` to `/api/input`, then presses `Return`

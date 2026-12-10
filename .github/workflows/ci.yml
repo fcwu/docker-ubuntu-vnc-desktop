@@ -3,8 +3,8 @@ name: ci
 # main and pull requests build and test the images. A release tag such as
 # 4.0.0 (or v4.0.0) also publishes them as
 # <release>-<distro>-<version>-<flavor>[-video], plus <release> and latest for
-# ubuntu-24.04-xfce4. The labwc flavor has no -video tag: it streams over
-# WebRTC. Changes to docs, screenshots, specs and the license do
+# ubuntu-24.04-xfce4. The Wayland images (labwc, and gnome on ubuntu:26.04)
+# have no -video tag: they stream over WebRTC. Changes to docs, screenshots, specs and the license do
 # not touch the images, so they skip CI; tag pushes ignore path filters.
 #
 # On the 1st of every month, or when run by hand on main, CI releases the next
@@ -73,7 +73,8 @@ jobs:
   # job builds the default image and the VIDEO=true variant (which reuses the
   # desktop layer), smoke-tests both, and on a release tag pushes them as
   # per-architecture tags that the publish job merges. labwc builds on
-  # ubuntu:26.04 only and has no video variant.
+  # ubuntu:26.04 only; it and gnome on ubuntu:26.04 run on Wayland and have no
+  # video variant.
   image:
     needs: [release, vncd]
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
@@ -83,10 +84,6 @@ jobs:
         base: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
         flavor: [xfce4, gnome]
         platform: [linux/amd64, linux/arm64]
-        exclude:
-          # GNOME 50 has no X11 session.
-          - base: "ubuntu:26.04"
-            flavor: gnome
         include:
           - { base: "ubuntu:26.04", flavor: labwc, platform: linux/amd64 }
           - { base: "ubuntu:26.04", flavor: labwc, platform: linux/arm64 }
@@ -108,8 +105,13 @@ jobs:
           echo "TAG=$RELEASE-${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
           echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
           variants="false true"
-          [ "${{ matrix.flavor }}" = labwc ] && variants=false
+          wayland=false
+          flavor='${{ matrix.flavor }}'
+          case "$base:$flavor" in
+            *:labwc|ubuntu:26.04:gnome) variants=false; wayland=true ;;
+          esac
           echo "VARIANTS=$variants" >> "$GITHUB_ENV"
+          echo "WAYLAND=$wayland" >> "$GITHUB_ENV"
       - name: build
         run: |
           for video in $VARIANTS; do
@@ -131,8 +133,8 @@ jobs:
             curl -fs http://127.0.0.1:6080/static/novnc/vnc.html | grep -q vncd-hook
             docker exec desktop /usr/local/bin/vncd healthcheck
             docker exec desktop chromium --version
-            if [ "${{ matrix.flavor }}" = labwc ]; then
-              smoke_labwc
+            if [ "$WAYLAND" = true ]; then
+              smoke_wayland
               return
             fi
             session=xfce4-session
@@ -174,10 +176,14 @@ jobs:
             test "$(docker inspect -f '{{.State.ExitCode}}' desktop)" = 0
             docker rm desktop
           }
-          # labwc: the compositor, wayvnc and PipeWire run, there is no Xvnc,
-          # the state reports WebRTC, and video mode is refused.
-          smoke_labwc() {
-            for p in labwc wayvnc waybar pipewire; do
+          # Wayland: the compositor, its VNC server and PipeWire run, there is
+          # no Xvnc, the state reports WebRTC, and video mode is refused.
+          smoke_wayland() {
+            compositor=labwc; procs="labwc wayvnc waybar pipewire"
+            if [ "${{ matrix.flavor }}" = gnome ]; then
+              compositor=gnome-shell; procs="gnome-shell pipewire gsd-xsettings"
+            fi
+            for p in $procs; do
               for _ in $(seq 1 30); do
                 if docker exec desktop pgrep -x "$p"; then break; fi
                 sleep 2
@@ -185,10 +191,16 @@ jobs:
               docker exec desktop pgrep -x "$p"
             done
             if docker exec desktop sh -c 'command -v Xvnc'; then
-              echo "Xvnc in the labwc image" >&2
+              echo "Xvnc in the Wayland image" >&2
               exit 1
             fi
-            docker exec desktop sh -c "tr '\\0' '\\n' < /proc/\$(pgrep -x labwc)/environ" | grep -qx 'LANG=C.UTF-8'
+            docker exec desktop sh -c "tr '\\0' '\\n' < /proc/\$(pgrep -x $compositor)/environ" | grep -qx 'LANG=C.UTF-8'
+            # The VNC server answers once the desktop shows.
+            for _ in $(seq 1 30); do
+              if docker exec desktop bash -c 'exec 3<>/dev/tcp/127.0.0.1/5900; head -c 12 <&3' | grep -q 'RFB 003.008'; then break; fi
+              sleep 2
+            done
+            docker exec desktop bash -c 'exec 3<>/dev/tcp/127.0.0.1/5900; head -c 12 <&3' | grep -q 'RFB 003.008'
             state="$(curl -fs 'http://127.0.0.1:6080/api/state?id=-1')"
             echo "$state"
             echo "$state" | grep -q '"webrtcAvailable":true'
@@ -229,9 +241,6 @@ jobs:
       matrix:
         base: ["ubuntu:24.04", "ubuntu:26.04", "debian:13"]
         flavor: [xfce4, gnome]
-        exclude:
-          - base: "ubuntu:26.04"
-            flavor: gnome
         include:
           - { base: "ubuntu:26.04", flavor: labwc }
     env:
@@ -250,7 +259,10 @@ jobs:
           base='${{ matrix.base }}'
           tag="${{ needs.release.outputs.release }}-${base/:/-}-${{ matrix.flavor }}"
           tags="$tag $tag-video"
-          [ "${{ matrix.flavor }}" = labwc ] && tags="$tag"
+          flavor='${{ matrix.flavor }}'
+          case "$base:$flavor" in
+            *:labwc|ubuntu:26.04:gnome) tags="$tag" ;;
+          esac
           for t in $tags; do
             docker buildx imagetools create -t "$IMAGE:$t" \
               --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \

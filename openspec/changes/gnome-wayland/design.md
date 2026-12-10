@@ -29,7 +29,7 @@ GNOME 50's gnome-session starts the shell through systemd user units, which the 
 `vncd` owns `org.freedesktop.login1` on the system bus with `zbus` (pure Rust, tokio). It answers capability queries with `na`, `Inhibit` with the read end of a pipe it keeps open, and session and user lookups with one session object for the desktop user. A D-Bus policy file under `/etc/dbus-1/system.d/` lets root own the name. Alternative: a Python script. Rejected: the image has no Python and must not gain it.
 
 ### Screen from Mutter's ScreenCast through GStreamer
-`vncd` opens a RemoteDesktop session and a ScreenCast session tied to it over `zbus` and records a virtual monitor (`RecordVirtual` with `cursor-mode` embedded and `is-platform` true). It reads the PipeWire node with `gst-launch-1.0 -q pipewiresrc target-object=<node> always-copy=true ! video/x-raw,format=BGRx,width=W,height=H ! fdsink fd=1` as a child process, so every `W*H*4` bytes on the pipe are one frame. The caps set the size of the virtual monitor: a new size is a new `gst-launch-1.0` with new caps on the same node. `vncd` finds changed areas itself by comparing 64x64 tiles with the previous frame.
+`vncd` opens a RemoteDesktop session and a ScreenCast session tied to it over `zbus` and records a virtual monitor (`RecordVirtual` with `cursor-mode` embedded and `is-platform` true). It reads the PipeWire node with `gst-launch-1.0 -q pipewiresrc target-object=<serial> always-copy=true ! video/x-raw,format=BGRx,width=W,height=H ! fdsink fd=1` as a child process, so every `W*H*4` bytes on the pipe are one frame. The caps set the size of the virtual monitor: a new size is a new `gst-launch-1.0` with new caps on the same node. `vncd` finds changed areas itself by comparing 64x64 tiles with the previous frame. `target-object` matches the node's object serial, which `vncd` reads with `pw-cli info <node>`: PipeWire reuses node IDs, so after GNOME Shell restarts the ID from `PipeWireStreamAdded` and the serial differ.
 
 The virtual monitor takes pointer events only while a consumer reads the stream, so the capture runs for as long as the session does, with or without viewers. WirePlumber must run, or the stream stays paused.
 
@@ -46,7 +46,9 @@ The image ships one extension, enabled by default and pinned to the shell versio
 - `CommitText(s)` passes the text to `Main.inputMethod.commit`, which sends it through text-input-v3 to the focused program.
 - `GetWindows()` returns title, app ID, focus and frame rectangle of each normal window.
 
-`/api/type` sends characters the keyboard layout has as keysyms through `NotifyKeyboardKeysym`, and every run of other characters through `CommitText`. Unicode keysyms through RemoteDesktop do not work: Mutter logs `No keycode found for keyval` and drops them.
+`/api/type` sends characters the keyboard layout has as keysyms through `NotifyKeyboardKeysym`, and every run of other characters through `CommitText`. Mutter handles keys on its input thread and the commit on the main thread, so `vncd` waits 50 ms after keys before a commit to keep the order. Mutter also drops the first keys of a session while it sets up its virtual keyboard; `vncd` presses Shift once when the session starts.
+
+The extension also hides GNOME Shell's screen sharing indicator, which would show for `vncd`'s own screen cast all the time and whose stop button would end it. Unicode keysyms through RemoteDesktop do not work: Mutter logs `No keycode found for keyval` and drops them.
 
 `org.gnome.Shell.Introspect.GetWindows` stays closed: GNOME Shell 50 allows it only to callers that own the GTK or GNOME portal backend's bus name, or in unsafe mode, and has no setting for it.
 
@@ -54,11 +56,11 @@ The image ships one extension, enabled by default and pinned to the shell versio
 Resizing restarts the capture pipeline with the new size in its caps. The virtual monitor follows within a frame, and open windows and the dock stay.
 
 ### Trimmed session
-Lock screen and idle blank are off through a gschema override (`org.gnome.desktop.screensaver lock-enabled`, `org.gnome.desktop.session idle-delay`, `org.gnome.desktop.lockdown disable-lock-screen`). The build removes the D-Bus activation files of services a container does not need: localsearch and Tracker miners, goa-daemon and the identity service, the gvfs volume monitors, GeoClue and UDisks. evolution-data-server is not installed. Files, the dock and the desktop icons work without them. Idle memory of the container fell from 761 MiB to 569 MiB in the spike; the README states the number measured on the built image.
+Lock screen and idle blank are off through a gschema override (`org.gnome.desktop.screensaver lock-enabled`, `org.gnome.desktop.session idle-delay`, `org.gnome.desktop.lockdown disable-lock-screen`). The build removes the D-Bus activation files of services a container does not need: localsearch and Tracker miners, goa-daemon and the identity service, the gvfs volume monitors, GeoClue and UDisks. The snap extensions of the Ubuntu session mode are removed, as there is no snapd. evolution-data-server is not installed. Files, the dock and the desktop icons work without them. Idle memory of the container fell from 761 MiB to 569 MiB in the spike; the README states the number measured on the built image.
 
 ## Risks / Trade-offs
 
-- [Mutter's D-Bus API changes between GNOME releases] → `vncd` checks the `Version` property at start and logs a clear error when it is below 4; CI runs the smoke test on every build.
+- [Mutter's D-Bus API changes between GNOME releases] → `vncd` checks the `Version` properties at start (RemoteDesktop 1, ScreenCast 4 in GNOME 50) and logs a clear error when either is lower; CI runs the smoke test on every build.
 - [GNOME Shell crash ends every Wayland client] → Programs restart only if they are supervised; the spec promises the shell comes back, not the windows.
 - [`gst-launch-1.0` is a tool, and its output format is the caps string] → `vncd` passes explicit caps and checks the byte count per frame; the smoke test reads a frame.
 - [No consumer, no pointer] → The capture runs whenever GNOME Shell runs, so input works with no viewer connected.

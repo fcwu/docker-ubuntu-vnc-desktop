@@ -16,4 +16,4 @@
 
 - [x] 3.1 Build the xfce4 image and type 200 distinct CJK characters through `/api/type`; verify the editor shows all of them in order and the Xvnc log has no `Failure adding new keysym`
 - [x] 3.2 Verify the Cangjie scenario in Safari and Firefox on macOS
-- [ ] 3.3 Document `/api/type` in the ARCHITECTURE API table and typing with the browser's input method in the README; verify the README renders on the branch page
+- [x] 3.3 Document `/api/type` in the ARCHITECTURE API table and typing with the browser's input method in the README; verify the README renders on the branch page

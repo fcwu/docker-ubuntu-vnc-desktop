@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
@@ -30,6 +30,7 @@ use crate::config::{Config, DISPLAY, Resolution, VNC_PORT};
 use crate::mcp;
 use crate::procs;
 use crate::state::{AppState, ResetOutcome};
+use crate::upload;
 
 pub const STATE_WAIT: Duration = Duration::from_secs(30);
 pub const RESET_WAIT: Duration = Duration::from_secs(40);
@@ -142,6 +143,10 @@ pub fn app(
         .route("/resize", get(resize))
         .route("/websockify", get(websockify))
         .route("/api/clipboard", get(clipboard_ws))
+        .route(
+            "/api/upload",
+            post(api_upload).layer(DefaultBodyLimit::disable()),
+        )
         .fallback_service(frontend)
         .with_state(ctx);
     if let Some(a) = auth {
@@ -402,6 +407,79 @@ async fn api_mcp(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
 /// offered.
 async fn mcp_get() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: Option<String>,
+}
+
+fn upload_error(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        Json(json!({"code": status.as_u16(), "errorMessage": message})),
+    )
+        .into_response()
+}
+
+/// Refuse what a page on another site can send without a CORS preflight:
+/// a safelisted content type, or a request the browser marks cross-site.
+fn upload_request_error(headers: &HeaderMap) -> Option<Response> {
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if fetch_site.is_some_and(|s| s != "same-origin" && s != "none") {
+        return Some(upload_error(
+            StatusCode::FORBIDDEN,
+            "uploads from other sites are refused",
+        ));
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase());
+    if content_type.as_deref() != Some("application/octet-stream") {
+        return Some(upload_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/octet-stream",
+        ));
+    }
+    None
+}
+
+/// The uid and gid of the desktop user, when vncd can give files away.
+fn upload_owner(user: &str) -> Option<(u32, u32)> {
+    if !nix::unistd::Uid::effective().is_root() {
+        return None;
+    }
+    let u = nix::unistd::User::from_name(user).ok().flatten()?;
+    Some((u.uid.as_raw(), u.gid.as_raw()))
+}
+
+async fn api_upload(
+    State(ctx): State<Ctx>,
+    Query(q): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Some(res) = upload_request_error(&headers) {
+        return res;
+    }
+    let name = q.name.unwrap_or_default();
+    if let Err(e) = upload::check_name(&name) {
+        return upload_error(StatusCode::BAD_REQUEST, e);
+    }
+    let cfg = &ctx.state.cfg;
+    let owner = upload_owner(&cfg.user);
+    match upload::save(&cfg.upload_dir, &name, body.into_data_stream(), owner).await {
+        Ok(stored) => {
+            info!("upload: stored {}", cfg.upload_dir.join(&stored).display());
+            Json(json!({"code": 200, "data": {"name": stored}})).into_response()
+        }
+        Err(e) => {
+            warn!("upload of {name:?} failed: {e}");
+            upload_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
+        }
+    }
 }
 
 async fn websockify(ws: WebSocketUpgrade) -> Response {
@@ -1308,6 +1386,140 @@ mod tests {
         assert_eq!(
             send(&svc, "GET", "/api/mcp", &[], "").await.0,
             StatusCode::METHOD_NOT_ALLOWED
+        );
+    }
+
+    async fn post_upload(
+        svc: &axum::routing::RouterIntoService<Body>,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &'static str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method("POST").uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = svc
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    const OCTET: (&str, &str) = ("content-type", "application/octet-stream");
+
+    fn upload_setup(
+        vars: &[(&str, &str)],
+    ) -> (Arc<AppState>, tempfile::TempDir, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let mut v = vars.to_vec();
+        let dir = home.path().display().to_string();
+        v.push(("VNCD_UPLOAD_DIR", &dir));
+        let (state, _, d) = setup(&v);
+        (state, home, d)
+    }
+
+    #[tokio::test]
+    async fn upload_stores_in_home() {
+        let (state, home, _d) = upload_setup(&[("RELATIVE_URL_ROOT", "approot")]);
+        let svc = app(state, None);
+        let (status, v) = post_upload(
+            &svc,
+            "/approot/api/upload?name=%E5%A0%B1%E5%91%8A%20notes.txt",
+            &[OCTET, ("sec-fetch-site", "same-origin")],
+            "hello",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["data"]["name"], "報告 notes.txt");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("報告 notes.txt")).unwrap(),
+            "hello"
+        );
+        let (_, v) = post_upload(
+            &svc,
+            "/api/upload?name=%E5%A0%B1%E5%91%8A%20notes.txt",
+            &[OCTET],
+            "again",
+        )
+        .await;
+        assert_eq!(v["data"]["name"], "報告 notes (1).txt");
+    }
+
+    #[tokio::test]
+    async fn upload_refusals() {
+        let (state, home, _d) = upload_setup(&[]);
+        let svc = app(state, None);
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], StatusCode);
+        let cases: &[Case] = &[
+            (
+                "/api/upload?name=..%2Fescape",
+                &[OCTET],
+                StatusCode::BAD_REQUEST,
+            ),
+            ("/api/upload", &[OCTET], StatusCode::BAD_REQUEST),
+            ("/api/upload?name=..", &[OCTET], StatusCode::BAD_REQUEST),
+            (
+                "/api/upload?name=form.txt",
+                &[("content-type", "text/plain")],
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "/api/upload?name=bare.txt",
+                &[],
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                "/api/upload?name=csrf.txt",
+                &[OCTET, ("sec-fetch-site", "cross-site")],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/api/upload?name=sibling.txt",
+                &[OCTET, ("sec-fetch-site", "same-site")],
+                StatusCode::FORBIDDEN,
+            ),
+        ];
+        for (uri, headers, want) in cases {
+            let (status, v) = post_upload(&svc, uri, headers, "x").await;
+            assert_eq!(status, *want, "{uri}");
+            assert_eq!(v["code"], want.as_u16(), "{uri}");
+        }
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn upload_requires_auth() {
+        let (state, home, _d) = upload_setup(&[("HTTP_PASSWORD", "pw")]);
+        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        let (status, _) = post_upload(&public, "/api/upload?name=a.txt", &[OCTET], "x").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn upload_has_no_body_limit() {
+        let (state, home, _d) = upload_setup(&[]);
+        let svc = app(state, None);
+        let big = vec![7u8; 3 << 20];
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/upload?name=big.bin")
+            .header(OCTET.0, OCTET.1)
+            .body(Body::from(big))
+            .unwrap();
+        let res = svc.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::metadata(home.path().join("big.bin"))
+                .unwrap()
+                .len(),
+            3 << 20
         );
     }
 }

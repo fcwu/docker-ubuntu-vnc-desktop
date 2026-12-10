@@ -154,6 +154,17 @@ You may choose a fixed resolution by passing `RESOLUTION` environment variable; 
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 ```
 
+## Copy files into the desktop
+
+Drag files from Finder, Explorer or another file manager onto the desktop in the browser. They are copied into the home directory of the desktop user (`/root`, or `/home/$USER` when `USER` is set) and owned by that user. A file whose name is taken is stored as `name (1).ext`, `name (2).ext` and so on; existing files are never overwritten. The noVNC status bar shows the progress and the stored names. Folders are skipped.
+
+Scripts can upload the same way:
+
+```shell
+curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf \
+  'http://127.0.0.1:6080/api/upload?name=report.pdf'
+```
+
 ## Sound (Preview version and Linux only)
 
 It only works in Linux. 

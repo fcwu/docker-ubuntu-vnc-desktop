@@ -6,6 +6,8 @@
 //    WebSocket instead of RFB cut text, which x11vnc limits to Latin-1.
 // 3. Adds a "Fit desktop to window" button to the control bar. A click
 //    makes the parent page resize the screen with /api/reset.
+// 4. Uploads files dropped from the local file manager into the desktop
+//    user's home directory with /api/upload.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
@@ -216,11 +218,178 @@ window.addEventListener('message', (event) => {
 
 addResizeButton();
 
+// ---------------------------------------------------------------------------
+// File drop
+//
+// Drag events go to the document under the pointer, which is this one, so
+// the drop is handled here and not in the parent page. Files upload one
+// after another; progress and results go to the noVNC status bar.
+
+const dropStyle = document.createElement('style');
+dropStyle.textContent = `
+#vncd_drop_overlay {
+  position: fixed; inset: 0; z-index: 200; display: none; pointer-events: none;
+  align-items: center; justify-content: center;
+  background: rgba(20, 40, 80, 0.45); border: 4px dashed rgba(255, 255, 255, 0.85);
+  font: 600 22px/1.4 system-ui, sans-serif; color: #fff; text-align: center;
+}
+#vncd_drop_overlay.vncd_open { display: flex; }
+`;
+document.head.appendChild(dropStyle);
+
+const dropOverlay = document.createElement('div');
+dropOverlay.id = 'vncd_drop_overlay';
+dropOverlay.textContent = _('Drop files to copy them to the home directory');
+document.body.appendChild(dropOverlay);
+
+let dragDepth = 0;
+const uploadQueue = [];
+let uploading = false;
+const uploadResults = { stored: [], failed: [] };
+
+function hasFiles(event) {
+  const dt = event.dataTransfer;
+  return !!dt && Array.from(dt.types || []).includes('Files');
+}
+
+function status(text, type, time) {
+  if (typeof UI.hideStatus === 'function') UI.hideStatus();
+  if (typeof UI.showStatus === 'function') UI.showStatus(text, type, time);
+}
+
+function uploadURL(name) {
+  const url = new URL('../../api/upload', location.href);
+  url.username = '';
+  url.password = '';
+  url.search = new URLSearchParams({ name: name }).toString();
+  return url.toString();
+}
+
+function uploadOne(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', uploadURL(file.name));
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.addEventListener('progress', (event) => {
+      if (!event.lengthComputable) return;
+      const pct = Math.floor(event.loaded * 100 / event.total);
+      status(_('Uploading') + ' ' + file.name + ' ' + pct + '%', 'normal', 60000);
+    });
+    xhr.addEventListener('load', () => {
+      let body = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch (e) {
+        // Fall through to the HTTP status.
+      }
+      if (xhr.status === 200 && body && body.data && body.data.name) {
+        resolve(body.data.name);
+      } else {
+        reject(new Error((body && body.errorMessage) || 'HTTP ' + xhr.status));
+      }
+    });
+    xhr.addEventListener('error', () => reject(new Error(_('connection failed'))));
+    xhr.addEventListener('abort', () => reject(new Error(_('aborted'))));
+    status(_('Uploading') + ' ' + file.name + ' 0%', 'normal', 60000);
+    xhr.send(file);
+  });
+}
+
+function reportUploads() {
+  const { stored, failed } = uploadResults;
+  if (failed.length) {
+    status(failed.map((f) => f.name + ': ' + f.error).join('; '), 'error');
+  } else if (stored.length) {
+    status(_('Saved to the home directory') + ': ' + stored.join(', '), 'normal', 5000);
+  }
+  uploadResults.stored = [];
+  uploadResults.failed = [];
+}
+
+async function runUploads() {
+  if (uploading) return;
+  uploading = true;
+  while (uploadQueue.length) {
+    const file = uploadQueue.shift();
+    try {
+      uploadResults.stored.push(await uploadOne(file));
+    } catch (e) {
+      uploadResults.failed.push({ name: file.name, error: e.message });
+    }
+  }
+  uploading = false;
+  reportUploads();
+}
+
+function onDragEnter(event) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  dragDepth += 1;
+  dropOverlay.classList.add('vncd_open');
+}
+
+function onDragOver(event) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+}
+
+function onDragLeave(event) {
+  if (!hasFiles(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.classList.remove('vncd_open');
+}
+
+function onDrop(event) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  dragDepth = 0;
+  dropOverlay.classList.remove('vncd_open');
+  // The DataTransfer is only readable during this event, so collect the
+  // files before anything asynchronous happens.
+  const files = [];
+  const folders = [];
+  const items = Array.from(event.dataTransfer.items || []);
+  if (items.length) {
+    for (const item of items) {
+      if (item.kind !== 'file') continue;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+      if (entry && entry.isDirectory) {
+        folders.push(entry.name);
+        continue;
+      }
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  } else {
+    files.push(...Array.from(event.dataTransfer.files || []));
+  }
+  for (const name of folders) {
+    uploadResults.failed.push({ name: name, error: _('folders are not uploaded') });
+  }
+  uploadQueue.push(...files);
+  if (files.length) {
+    runUploads();
+  } else if (!uploading) {
+    reportUploads();
+  }
+}
+
+window.addEventListener('dragenter', onDragEnter, true);
+window.addEventListener('dragover', onDragOver, true);
+window.addEventListener('dragleave', onDragLeave, true);
+window.addEventListener('drop', onDrop, true);
+
 // Exposed for debugging and automated checks.
 window.vncdResize = {
   get embedded() { return embedded; },
   get fixedResolution() { return fixedResolution; },
   fit: fitToWindow,
+};
+window.vncdUpload = {
+  get uploading() { return uploading; },
+  get queued() { return uploadQueue.length; },
 };
 window.vncdClipboard = {
   get asyncClipboard() { return asyncClipboard; },

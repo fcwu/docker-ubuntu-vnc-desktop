@@ -84,6 +84,9 @@ pub struct Config {
     /// Desktop user. `root` unless `USER` names another account.
     pub user: String,
     pub home: PathBuf,
+    /// Where `/api/upload` stores files: `home` unless `VNCD_UPLOAD_DIR`
+    /// names another directory.
+    pub upload_dir: PathBuf,
     /// Login password for a non-root user (`PASSWORD`, default `ubuntu`).
     pub password: String,
     pub vnc_password: Option<String>,
@@ -172,6 +175,9 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/etc/supervisor/conf.d".into()),
             ffmpeg: get("PATH").and_then(|p| find_in_path(&p, "ffmpeg")),
+            upload_dir: get("VNCD_UPLOAD_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.clone()),
             agent_api: get("AGENT_API")
                 .map(|v| parse_bool("AGENT_API", &v))
                 .transpose()?

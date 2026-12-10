@@ -735,9 +735,12 @@ async function startWebRtc(rfb) {
   pc.addTransceiver('video', { direction: 'recvonly' });
   pc.addTransceiver('audio', { direction: 'recvonly' });
   const stream = new MediaStream();
+  // Chrome does not start a muted autoplay video that is not visible, and
+  // the video stays hidden until it has a picture: play() it explicitly.
   pc.ontrack = (e) => {
     stream.addTrack(e.track);
-    rtcVideo.srcObject = stream;
+    if (rtcVideo.srcObject !== stream) rtcVideo.srcObject = stream;
+    rtcVideo.play().catch(() => {});
   };
   pc.onconnectionstatechange = () => {
     if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
@@ -781,8 +784,8 @@ async function startWebRtc(rfb) {
     rtcVideo.style.display = 'block';
     updateSoundButton();
   };
+  rtcVideo.onloadeddata = onFrame;
   rtcVideo.onplaying = onFrame;
-  rtcVideo.play().catch(() => {});
 }
 
 function stopWebRtc(session, reason) {
@@ -791,6 +794,7 @@ function stopWebRtc(session, reason) {
   if (reason) console.warn(reason);
   clearTimeout(session.timer);
   rtcVideo.style.display = 'none';
+  rtcVideo.onloadeddata = null;
   rtcVideo.onplaying = null;
   rtcVideo.srcObject = null;
   try { session.pc.close(); } catch (e) { /* closed */ }

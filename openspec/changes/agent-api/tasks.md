@@ -18,3 +18,4 @@
 - [x] 3.2 Verify the MCP endpoint end to end against Xvfb with a real MCP client handshake
 - [x] 3.3 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` pass; `openspec validate agent-api` passes
 - [x] 3.4 Verify in the built image on xfce4 and gnome flavors (ubuntu:24.04, arm64): typing `aA中文 hi!測` into a terminal through `/api/input` writes the same text, a click at the window centre from `/api/windows` focuses it, Origin/content type/auth return 403/415/401, and MCP `initialize`, `tools/list` and `tools/call` work
+- [x] 3.5 Verify that `drag` moves an xfce4 terminal window by its title bar and a Chromium window by its tab strip

@@ -28,7 +28,7 @@ Alternative considered: put the text on the clipboard and press Ctrl+V. Terminal
 
 ### HTTP API
 - `GET /api/screenshot?max_width=W&max_height=H` → `image/png`, headers `X-Screen-Width`/`X-Screen-Height`.
-- `POST /api/input` with `{"actions":[...]}`; each action is one of `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (`keys`), `type` (`text`), `wait` (`ms`, at most 10 s). The whole list is validated before anything runs; at most 100 actions and 10,000 characters of text per request.
+- `POST /api/input` with `{"actions":[...]}`; each action is one of `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`; the pointer walks the line in steps of about 20 px, 8 to 50 motions, because window managers start a move only after several motions with the button held), `scroll` (`dx`, `dy` in wheel clicks), `key` (`keys`), `type` (`text`), `wait` (`ms`, at most 10 s). The whole list is validated before anything runs; at most 100 actions and 10,000 characters of text per request.
 - `GET /api/windows` → `{"code":200,"data":{"active":id,"windows":[{"id","title","class","x","y","width","height"}]}}`.
 
 ### MCP endpoint

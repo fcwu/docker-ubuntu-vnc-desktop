@@ -143,6 +143,12 @@ pub enum Step {
 /// Pause between the press and the release of a drag, so applications see
 /// the pointer move with the button held.
 const DRAG_PAUSE: Duration = Duration::from_millis(50);
+/// A drag moves in steps of about this many pixels, with at least
+/// `DRAG_MIN_STEPS` and at most `DRAG_MAX_STEPS` motions.
+const DRAG_STEP_PIXELS: f64 = 20.0;
+const DRAG_MIN_STEPS: i64 = 8;
+const DRAG_MAX_STEPS: i64 = 50;
+const DRAG_STEP_PAUSE: Duration = Duration::from_millis(10);
 
 /// Validate `actions` against a screen of `size` and turn them into steps.
 /// Nothing is performed unless the whole list is valid.
@@ -199,12 +205,25 @@ pub fn plan(actions: &[Action], size: (u32, u32)) -> Result<Vec<Step>> {
             Action::Up { button } => steps.push(Step::Button(button.x_button(), false)),
             Action::Drag { from, to, button } => {
                 let a = point(from[0], from[1]).map_err(at)?;
-                let b = point(to[0], to[1]).map_err(at)?;
+                point(to[0], to[1]).map_err(at)?;
                 steps.extend([
                     a,
                     Step::Button(button.x_button(), true),
                     Step::Sleep(DRAG_PAUSE),
-                    b,
+                ]);
+                // Window managers and toolkits start a drag only after a few
+                // motions with the button held, so walk along the line.
+                let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+                let dist = ((dx * dx + dy * dy) as f64).sqrt();
+                let n =
+                    ((dist / DRAG_STEP_PIXELS).ceil() as i64).clamp(DRAG_MIN_STEPS, DRAG_MAX_STEPS);
+                for i in 1..=n {
+                    let x = from[0] + dx * i / n;
+                    let y = from[1] + dy * i / n;
+                    steps.push(Step::Motion(x as i16, y as i16));
+                    steps.push(Step::Sleep(DRAG_STEP_PAUSE));
+                }
+                steps.extend([
                     Step::Sleep(DRAG_PAUSE),
                     Step::Button(button.x_button(), false),
                 ]);
@@ -517,8 +536,37 @@ mod tests {
         let s = plan(&a, (10, 10)).unwrap();
         assert_eq!(s[0], Step::Motion(1, 2));
         assert_eq!(s[1], Step::Button(1, true));
-        assert_eq!(s[3], Step::Motion(3, 4));
-        assert_eq!(s[5], Step::Button(1, false));
+        assert_eq!(s[s.len() - 1], Step::Button(1, false));
+        let last_motion = s.iter().rev().find(|s| matches!(s, Step::Motion(..)));
+        assert_eq!(last_motion, Some(&Step::Motion(3, 4)));
+    }
+
+    #[test]
+    fn drag_moves_through_intermediate_points() {
+        // Window managers start moving a window only after several pointer
+        // motions with the button held, so one jump to the end is not enough.
+        let a = actions(r#"{"actions":[{"type":"drag","from":[700,75],"to":[600,200]}]}"#);
+        let s = plan(&a, (1024, 768)).unwrap();
+        let pressed = s.iter().position(|s| *s == Step::Button(1, true)).unwrap();
+        let released = s.iter().position(|s| *s == Step::Button(1, false)).unwrap();
+        let motions: Vec<(i16, i16)> = s[pressed..released]
+            .iter()
+            .filter_map(|s| match s {
+                Step::Motion(x, y) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert!(motions.len() >= 5, "{motions:?}");
+        assert_eq!(motions[motions.len() - 1], (600, 200));
+        // Each motion moves toward the end.
+        for w in motions.windows(2) {
+            assert!(w[1].0 <= w[0].0 && w[1].1 >= w[0].1, "{motions:?}");
+        }
+        // A zero-length drag still presses and releases at the point.
+        let a = actions(r#"{"actions":[{"type":"drag","from":[5,5],"to":[5,5]}]}"#);
+        let s = plan(&a, (10, 10)).unwrap();
+        assert_eq!(s[0], Step::Motion(5, 5));
+        assert_eq!(s[s.len() - 1], Step::Button(1, false));
     }
 
     #[test]

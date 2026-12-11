@@ -2,7 +2,8 @@
 # Install the desktop, VNC stack and browser for one flavor on Ubuntu or
 # Debian. Usage: install-packages.sh <xfce4|gnome|labwc>
 # ffmpeg for video mode of the X11 flavors is installed by the Dockerfile
-# (build arg VIDEO); the labwc flavor always gets it for WebRTC.
+# (build arg VIDEO); the Wayland desktops always get it for WebRTC.
+# gnome is X11 on Ubuntu 24.04 and Debian 13 and Wayland on Ubuntu 26.04.
 set -eu
 
 FLAVOR="${1:-xfce4}"
@@ -23,14 +24,49 @@ esac
 # The X11 flavors run Xvnc; labwc brings wayvnc and Xwayland instead.
 X11_PKGS="dbus-x11 x11-xserver-utils xauth tigervnc-standalone-server alsa-utils"
 
+# Packages of the Wayland desktops: a session bus, PipeWire as the sound
+# server and ffmpeg for WebRTC.
+WAYLAND_PKGS="dbus xwayland pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils ffmpeg"
+
+GNOME_WAYLAND=false
+if [ "$FLAVOR" = gnome ]; then
+  case "$DISTRO:${VERSION_ID%%.*}" in
+    ubuntu:24|debian:13) ;;
+    ubuntu:26) GNOME_WAYLAND=true ;;
+    *)
+      echo "FLAVOR=gnome is supported on ubuntu:24.04, ubuntu:26.04 and debian:13, not on $DISTRO $VERSION_ID" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+if [ "$GNOME_WAYLAND" = true ]; then
+  # GNOME 50 has no X11 session: GNOME Shell runs as a headless Wayland
+  # compositor that vncd starts without gnome-session. GStreamer reads its
+  # screen cast. Background services a container has no use for keep their
+  # files but lose their D-Bus activation (path-exclude), so nothing starts
+  # them: file indexing, online accounts, volume monitors, location, disks.
+  # The snap extensions of the Ubuntu session are left out: there is no snapd.
+  cat > /etc/dpkg/dpkg.cfg.d/vncd-gnome <<'CFG'
+path-exclude=/usr/share/gnome-shell/extensions/snapd-*@canonical.com/*
+path-exclude=/usr/share/dbus-1/services/org.freedesktop.LocalSearch3*.service
+path-exclude=/usr/share/dbus-1/services/org.freedesktop.Tracker3.Miner.*.service
+path-exclude=/usr/share/dbus-1/services/org.gnome.OnlineAccounts.service
+path-exclude=/usr/share/dbus-1/services/org.gnome.Identity.service
+path-exclude=/usr/share/dbus-1/services/org.gtk.vfs.*VolumeMonitor.service
+path-exclude=/usr/share/dbus-1/system-services/org.freedesktop.GeoClue2.service
+path-exclude=/usr/share/dbus-1/system-services/org.freedesktop.UDisks2.service
+CFG
+  DESKTOP_PKGS="$WAYLAND_PKGS gnome-shell gnome-shell-ubuntu-extensions gnome-settings-daemon \
+    gnome-terminal nautilus ubuntu-settings ubuntu-wallpapers fonts-ubuntu \
+    yaru-theme-gtk yaru-theme-icon yaru-theme-gnome-shell yaru-theme-sound \
+    gstreamer1.0-tools gstreamer1.0-pipewire"
+  install -d /etc/vncd
+  echo gnome-wayland > /etc/vncd/desktop
+else
 case "$FLAVOR" in
   xfce4) DESKTOP_PKGS="$X11_PKGS xfce4 xfce4-terminal" ;;
   gnome)
-    # GNOME 49 and later have no X11 session, which Xvnc needs.
-    if [ "$DISTRO" = ubuntu ] && [ "${VERSION_ID%%.*}" -ge 25 ]; then
-      echo "FLAVOR=gnome is not supported on Ubuntu $VERSION_ID: its GNOME has no X11 session" >&2
-      exit 1
-    fi
     DESKTOP_PKGS="$X11_PKGS gnome-session gnome-shell gnome-terminal nautilus adwaita-icon-theme at-spi2-core"
     if [ "$DISTRO" = ubuntu ]; then
       # ubuntu-settings carries the Ubuntu look (Yaru, accent colour, fonts)
@@ -53,8 +89,7 @@ case "$FLAVOR" in
     fi
     # Yaru for GTK, icons and cursor. The background is a plain colour: a
     # wallpaper picture costs swaybg tens of MiB.
-    DESKTOP_PKGS="labwc wayvnc wlr-randr waybar foot swaybg xwayland wl-clipboard \
-      dbus pipewire pipewire-pulse pipewire-alsa wireplumber pulseaudio-utils ffmpeg \
+    DESKTOP_PKGS="$WAYLAND_PKGS labwc wayvnc wlr-randr waybar foot swaybg wl-clipboard \
       yaru-theme-gtk yaru-theme-icon"
     ;;
   *)
@@ -62,6 +97,7 @@ case "$FLAVOR" in
     exit 1
     ;;
 esac
+fi
 
 # Install packages that exist in this release and skip the rest; theme
 # package names differ between releases.
@@ -94,7 +130,7 @@ if [ "$DISTRO" = ubuntu ]; then
   install_available fonts-ubuntu
 fi
 # Debian 13 moved the GNOME X11 session into its own package.
-if [ "$FLAVOR" = gnome ]; then
+if [ "$FLAVOR" = gnome ] && [ "$GNOME_WAYLAND" = false ]; then
   install_available gnome-session-xsession
 fi
 
@@ -171,7 +207,29 @@ XML
   fi
 fi
 
-if [ "$FLAVOR" = gnome ]; then
+if [ "$GNOME_WAYLAND" = true ]; then
+  # Dock favorites that exist in this image, one static workspace, no lock
+  # screen and no blanking, and the vncd shell extension. ubuntu-settings
+  # sets some keys in [<schema>:ubuntu] sections, which win in the Ubuntu
+  # session mode, so set both.
+  favs="favorite-apps = ['chromium.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop']"
+  ext="enabled-extensions = ['vncd@fcwu.github.io']"
+  mutter="dynamic-workspaces = false"
+  {
+    printf '[org.gnome.shell]\n%s\n%s\n\n[org.gnome.shell:ubuntu]\n%s\n%s\n\n' "$favs" "$ext" "$favs" "$ext"
+    printf '[org.gnome.mutter]\n%s\n\n[org.gnome.mutter:GNOME]\n%s\n\n[org.gnome.mutter:ubuntu]\n%s\n\n' \
+      "$mutter" "$mutter" "$mutter"
+    printf '[org.gnome.desktop.wm.preferences]\nnum-workspaces = 1\n\n'
+    printf '[org.gnome.desktop.screensaver]\nlock-enabled = false\n\n'
+    printf '[org.gnome.desktop.lockdown]\ndisable-lock-screen = true\n\n'
+    printf '[org.gnome.desktop.session]\nidle-delay = uint32 0\n'
+  } > /usr/share/glib-2.0/schemas/90_vncd.gschema.override
+  glib-compile-schemas /usr/share/glib-2.0/schemas
+  # The desktop icons extension shows ~/Desktop; new users get it from /root.
+  mkdir -p /root/Desktop
+  # dpkg leaves the directories of the excluded snap extensions behind.
+  rm -rf /usr/share/gnome-shell/extensions/snapd-*@canonical.com
+elif [ "$FLAVOR" = gnome ]; then
   if ! ls /usr/share/xsessions/gnome-xorg.desktop /usr/share/xsessions/ubuntu-xorg.desktop >/dev/null 2>&1 \
      && ! ls /usr/share/xsessions/gnome.desktop >/dev/null 2>&1; then
     echo "FLAVOR=gnome: no GNOME X11 session on $DISTRO $VERSION_ID" >&2

@@ -4,7 +4,7 @@
 
 docker-ubuntu-vnc-desktop is a Docker image to provide web VNC interface to access an Ubuntu or Debian desktop: Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
 
-The container runs a single Rust program, `vncd`, as its entrypoint. It starts the VNC server and the desktop (TigerVNC's Xvnc for Xfce and GNOME, labwc and wayvnc for the Wayland desktop), keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
+The container runs a single Rust program, `vncd`, as its entrypoint. It starts the VNC server and the desktop (TigerVNC's Xvnc for Xfce and GNOME on X11, labwc and wayvnc for labwc, its own VNC server for GNOME on Wayland), keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 <!-- @import "[TOC]" {cmd="toc" depthFrom=2 depthTo=2 orderedList=false} -->
 
@@ -12,7 +12,7 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts t
 
 - [Quick Start](#quick-start)
 - [Environment variables](#environment-variables)
-- [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc)
+- [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
 - [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
@@ -41,16 +41,16 @@ Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd6
 | Base | Tags |
 |------|------|
 | Ubuntu 24.04 | `5.0.0-ubuntu-24.04-xfce4`, `5.0.0-ubuntu-24.04-gnome` |
-| Ubuntu 26.04 | `5.0.0-ubuntu-26.04-xfce4` |
+| Ubuntu 26.04 | `5.0.0-ubuntu-26.04-xfce4`, `5.0.0-ubuntu-26.04-gnome` |
 | Debian 13 | `5.0.0-debian-13-xfce4`, `5.0.0-debian-13-gnome` |
 
-The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). Compressed, it is about 200 MB larger than `xfce4`, and at idle it uses about 460 MiB of memory against 130 MiB for `xfce4` (measured on arm64). Ubuntu 26.04 has no `gnome` tag because GNOME 50 no longer has an X11 session. Power management and screen lock are not available, as the container has no systemd or logind.
+The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). Compressed, it is about 200 MB larger than `xfce4`, and at idle it uses about 460 MiB of memory against 130 MiB for `xfce4` (measured on arm64). GNOME 50 on Ubuntu 26.04 has no X11 session, so its `gnome` image runs on Wayland; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc). Power management and screen lock are not available, as the container has no systemd or logind.
 
 <img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
 
-The `labwc` flavor, a Wayland desktop streamed over WebRTC, is built on Ubuntu 26.04 only, as `<version>-ubuntu-26.04-labwc`; see [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc).
+The `labwc` flavor, a Wayland desktop streamed over WebRTC, is built on Ubuntu 26.04 only, as `<version>-ubuntu-26.04-labwc`; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc).
 
-Every `xfce4` and `gnome` tag has a `-video` variant, e.g. `5.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
+Every `xfce4` tag and the X11 `gnome` tags have a `-video` variant, e.g. `5.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
 Every tag except `latest` starts with a release version. If `docker pull` reports `manifest unknown` for a tag such as `ubuntu-24.04-xfce4`, add a version: `5.0.0-ubuntu-24.04-xfce4`.
 
@@ -81,19 +81,19 @@ docker run -p 6080:80 -p 5900:5900 \
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
-| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning in `labwc` |
+| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
 | `X11VNC_ARGS` | | Ignored since x11vnc was replaced by Xvnc; the container logs a warning. Use `XVNC_ARGS` |
 | `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
 | `AGENT_API` | `false` | `true` serves screenshots, input and the MCP endpoint for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
-| `WEBRTC_PORT` | `8443` | `labwc` only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
-| `WEBRTC_HOST` | host of the page URL | `labwc` only: address browsers send the WebRTC stream to; see [Wayland desktop with WebRTC](#wayland-desktop-with-webrtc) |
+| `WEBRTC_PORT` | `8443` | Wayland only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
+| `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
 `PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
 
-## Wayland desktop with WebRTC
+## Wayland desktops with WebRTC
 
-The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. It is the light Wayland desktop: programs use the Yaru theme and the Ubuntu font, and at idle it uses about 80 MiB of memory (measured on arm64). For the full Ubuntu Desktop look, use the `gnome` flavor on Ubuntu 24.04. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
+The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. It is the light Wayland desktop: programs use the Yaru theme and the Ubuntu font, and at idle it uses about 80 MiB of memory (measured on arm64). For the full Ubuntu Desktop, use `gnome`. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
 
 ```shell
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc
@@ -109,6 +109,19 @@ Browse http://127.0.0.1:6080/ and click the speaker button in the noVNC control 
 - With `VNC_PASSWORD` set, wayvnc asks VNC viewers for a user name as well: it is the desktop user, `root` unless `USER` is set. The web client fills it in and asks only for the password.
 - Live resize, the clipboard, typing with your own input method, file drop and the agent API work as in the other flavors. In `/api/windows` and the MCP `list_windows` tool, the window position and size are `null`, because Wayland does not tell other programs where windows are.
 - Video mode (`?video`, `/api/live.flv`) is not available; WebRTC replaces it.
+
+The `gnome` image on Ubuntu 26.04 is the Ubuntu Desktop session of GNOME Shell 50 on Wayland: Yaru, the Ubuntu wallpaper, the dock and desktop icons, with GNOME Terminal, Files and Chromium. At idle it uses about 950 MiB of memory (measured on arm64), as GNOME Shell draws in software. Its WebRTC stream, ports and `?webrtc=0` work as in `labwc`.
+
+```shell
+docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-gnome
+```
+
+<img src="screenshots/ubuntu-26.04-gnome.jpg" width=700/>
+
+- GNOME has no VNC server, so `vncd` serves VNC itself on port 5900. With `VNC_PASSWORD` set it uses plain VNC authentication: only the first 8 characters of the password count, and there is no user name.
+- `/api/type` types characters the keyboard layout has and commits the others, such as Chinese, through GNOME Shell's input method. `/api/windows` gives the window position and size.
+- Files (Nautilus 50) does not run as root: set `USER` to use it.
+- Background services the container does not need are left out: file indexing (Tracker), online accounts, location, disks and volume monitors. Files still browses the file system.
 
 ## Running behind a reverse proxy
 
@@ -168,11 +181,13 @@ The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
 
 ## Screen Resolution
 
-The Resolution of virtual desktop adapts browser window size when first connecting the server.
+The desktop takes the size of the browser window when the page opens, and follows the window when it changes size: half a second after you stop resizing, the desktop changes to the new size. Open windows stay, the panel or dock moves to the new edge, and the client keeps its connection. If the live resize fails, the desktop restarts at the new size instead, which closes open windows.
 
-After resizing the browser window, click the **Fit desktop to window** button in the noVNC control bar on the left (below the full screen button). The desktop changes to the size of the window at once: open windows stay, the panel or dock moves to the new edge, and the client keeps its connection. Opening `http://127.0.0.1:6080/resize` or calling `/api/reset?w=WIDTH&h=HEIGHT` resizes the same way. If the live resize fails, the desktop restarts at the new size instead, which closes open windows.
+To keep the desktop size when the window changes, turn off **Resize desktop with window** in the noVNC Settings panel (the gear in the control bar on the left). The browser remembers the choice. With it off, the **Fit desktop to window** button in the control bar (below the full screen button) resizes the desktop once; opening `http://127.0.0.1:6080/resize` or calling `/api/reset?w=WIDTH&h=HEIGHT` resizes the same way.
 
-You may choose a fixed resolution by passing `RESOLUTION` environment variable; the button is then disabled. For example
+When several browsers show the same container with the setting on, the last window to change size sets the desktop size for all of them. Turn the setting off in the browsers that should only watch.
+
+You may choose a fixed resolution by passing `RESOLUTION` environment variable; the setting and the button are then disabled. For example
 
 ```shell
 docker run -p 6080:80 -e RESOLUTION=1920x1080 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
@@ -222,7 +237,7 @@ Following is the screen capture of these operations. Turn on your sound at the e
 
 ## Extra programs
 
-Programs in `[program:<name>]` sections of `/etc/supervisor/conf.d/*.conf` are started after the desktop and restarted when they exit. Supported keys: `command`, `user`, `directory`, `environment`, `priority`, `autostart`. `DISPLAY=:1` is set for them; in the `labwc` flavor they get `WAYLAND_DISPLAY` and Xwayland's `DISPLAY=:0` instead.
+Programs in `[program:<name>]` sections of `/etc/supervisor/conf.d/*.conf` are started after the desktop and restarted when they exit. Supported keys: `command`, `user`, `directory`, `environment`, `priority`, `autostart`. `DISPLAY=:1` is set for them; on Wayland they get `WAYLAND_DISPLAY` and Xwayland's `DISPLAY=:0` instead, and in GNOME on Wayland also `XAUTHORITY`.
 
 ```ini
 [program:clock]

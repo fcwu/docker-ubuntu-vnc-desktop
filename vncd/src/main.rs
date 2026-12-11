@@ -5,9 +5,12 @@ mod agent;
 mod clipboard;
 mod conf_d;
 mod config;
+mod gnome;
+mod logind;
 mod mcp;
 mod procs;
 mod programs;
+mod rfb;
 mod setup;
 mod state;
 mod supervisor;
@@ -32,7 +35,8 @@ use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
-use crate::config::{Config, INTERNAL_API_PORT, NOVNC_PORT, SECRET_VARS};
+use crate::clipboard::ClipboardHub;
+use crate::config::{Config, Desktop, INTERNAL_API_PORT, NOVNC_PORT, SECRET_VARS, VNC_PORT};
 use crate::state::{AppState, SupervisedDesktop};
 use crate::supervisor::Supervisor;
 use crate::web::BasicAuth;
@@ -41,12 +45,32 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("healthcheck") => std::process::exit(healthcheck()),
+        Some("logind") => {
+            init_log();
+            let Some(user) = args.get(1) else {
+                eprintln!("usage: vncd logind <user>");
+                std::process::exit(2);
+            };
+            if let Err(e) = logind::main(user) {
+                error!("logind: {e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--version" | "version") => {
             println!("vncd {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         _ => {}
     }
+    init_log();
+    if let Err(e) = run() {
+        error!("{e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn init_log() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("VNCD_LOG")
@@ -54,10 +78,6 @@ fn main() {
         )
         .with_target(false)
         .init();
-    if let Err(e) = run() {
-        error!("{e:#}");
-        std::process::exit(1);
-    }
 }
 
 /// `HEALTHCHECK` entry: ask the loopback API listener.
@@ -115,7 +135,7 @@ fn run() -> Result<()> {
 
 /// Bind the WebRTC port and run capture and encoders while peers watch.
 /// Without it the desktop still works over VNC.
-fn start_webrtc(cfg: &Config, state: &Arc<AppState>) {
+fn start_webrtc(cfg: &Config, state: &Arc<AppState>, source: webrtc::media::Source) {
     let Some(ffmpeg) = cfg.ffmpeg.clone() else {
         warn!("WebRTC is off: ffmpeg is not installed");
         return;
@@ -127,7 +147,7 @@ fn start_webrtc(cfg: &Config, state: &Arc<AppState>) {
                 w.clone(),
                 webrtc::media::Settings {
                     ffmpeg,
-                    wayland_socket: programs::wayland_socket(cfg),
+                    source,
                     runtime_dir: cfg.runtime_dir(),
                     user: cfg.user.clone(),
                 },
@@ -155,34 +175,69 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
     specs.extend(extra);
     let sup = Supervisor::new(specs);
 
+    let hub = ClipboardHub::new();
+    let gnome =
+        (cfg.desktop == Desktop::GnomeWayland).then(|| gnome::Gnome::new(&cfg, hub.clone()));
     let desktop = Arc::new(SupervisedDesktop {
         cfg: cfg.clone(),
         sup: sup.clone(),
         password_file,
+        gnome: gnome.clone(),
     });
     let ime = Arc::new(wlime::Ime::default());
-    let state = if cfg.desktop.is_wayland() {
-        let agent = wlagent::WlAgent::new(programs::wayland_socket(&cfg), Some(ime.clone()));
-        AppState::with_agent(cfg.clone(), desktop, Arc::new(agent))
-    } else {
-        AppState::new(cfg.clone(), desktop)
+    let agent: Arc<dyn agent::Agent> = match (&gnome, cfg.desktop) {
+        (Some(g), _) => Arc::new(gnome::agent::GnomeAgent::new(g.clone())),
+        (None, Desktop::Labwc) => Arc::new(wlagent::WlAgent::new(
+            programs::wayland_socket(&cfg),
+            Some(ime.clone()),
+        )),
+        (None, _) => Arc::new(xagent::XAgent::default()),
     };
+    let state = AppState::with_parts(cfg.clone(), desktop, agent, hub.clone());
     state::spawn_health_monitor(state.clone());
     if !cfg.desktop.is_wayland() {
         xclip::spawn(state.clipboard.clone());
     }
 
     start_listeners(&cfg, state.clone()).await?;
+    if let Some(g) = &gnome {
+        let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], VNC_PORT)))
+            .await
+            .with_context(|| format!("cannot listen on port {VNC_PORT}"))?;
+        rfb::spawn(
+            listener,
+            Arc::new(rfb::Server {
+                gnome: g.clone(),
+                password: cfg.vnc_password.clone(),
+                hub: hub.clone(),
+            }),
+        );
+    }
     sup.start_all().await;
-    if cfg.desktop.is_wayland() {
-        start_webrtc(&cfg, &state);
-        // The Wayland socket exists once start_all returns.
-        wlclip::spawn(state.clipboard.clone(), programs::wayland_socket(&cfg));
-        wlime::spawn(ime, programs::wayland_socket(&cfg));
-        let res = cfg.initial_resolution();
-        if let Err(e) = state.desktop.resize(res).await {
-            warn!("cannot set the screen to {res}: {e:#}");
+    match &gnome {
+        Some(g) => {
+            g.spawn();
+            start_webrtc(
+                &cfg,
+                &state,
+                webrtc::media::Source::Screen(g.screen.clone()),
+            );
         }
+        None if cfg.desktop.is_wayland() => {
+            start_webrtc(
+                &cfg,
+                &state,
+                webrtc::media::Source::Wlr(programs::wayland_socket(&cfg)),
+            );
+            // The Wayland socket exists once start_all returns.
+            wlclip::spawn(state.clipboard.clone(), programs::wayland_socket(&cfg));
+            wlime::spawn(ime, programs::wayland_socket(&cfg));
+            let res = cfg.initial_resolution();
+            if let Err(e) = state.desktop.resize(res).await {
+                warn!("cannot set the screen to {res}: {e:#}");
+            }
+        }
+        None => {}
     }
     info!("desktop started");
 

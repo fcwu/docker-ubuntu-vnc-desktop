@@ -105,7 +105,7 @@ docker run -p 6080:80 \
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
-| `AGENT_API` | `false` | `true` serves screenshots, input and the MCP endpoint for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `AGENT_API` | `false` | `true` serves screenshots, input, the MCP endpoint and Chromium's DevTools protocol for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
 | `WEBRTC_PORT` | `8443` | Wayland only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
 | `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops](#wayland-desktops-video-and-sound) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
@@ -251,6 +251,30 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 - Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
 - Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
 - The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused.
+
+### Browser API
+
+With `AGENT_API=true` the Chromium on the desktop also speaks the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP), at `/api/browser` on the web port. Browser tools such as Playwright then work with page structure and element references instead of pixels, in the same window the person watches.
+
+Add [Playwright MCP](https://github.com/microsoft/playwright-mcp) next to the desktop's own MCP server:
+
+```shell
+claude mcp add browser -- npx @playwright/mcp@latest \
+  --cdp-endpoint http://localhost:6080/api/browser \
+  --cdp-header "Authorization: Bearer secret"
+```
+
+Or connect from a Playwright script:
+
+```js
+const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser', {
+  headers: { Authorization: 'Bearer secret' },
+});
+```
+
+- When Chromium is not running, the first request starts it on the desktop. If a Chromium that was started some other way is already open and the answer is 503, close it and try again.
+- Chromium listens on 127.0.0.1:9222 inside the container only; agents reach it through the web port with the web password.
+- CDP controls the whole browser, including the cookies and saved passwords of its profile.
 
 ## Troubleshooting and FAQ
 

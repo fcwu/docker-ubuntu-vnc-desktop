@@ -171,7 +171,7 @@ impl Supervisor {
     }
 }
 
-fn build_command(spec: &ProgramSpec) -> anyhow::Result<(Command, Option<Identity>)> {
+pub fn build_command(spec: &ProgramSpec) -> anyhow::Result<(Command, Option<Identity>)> {
     let (prog, args) = spec
         .argv
         .split_first()

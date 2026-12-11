@@ -1,0 +1,6 @@
+# With AGENT_API on, vncd sets DESKDUET_BROWSER_API=1 for the desktop session
+# and Chromium serves the DevTools protocol on 127.0.0.1:9222, which vncd
+# offers to agents at /api/browser. Installed by DeskDuet.
+if [ "$DESKDUET_BROWSER_API" = 1 ]; then
+  export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --remote-debugging-port=9222"
+fi

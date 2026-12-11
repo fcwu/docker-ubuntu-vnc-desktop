@@ -17,15 +17,23 @@ The Dockerfile SHALL build from `BASE_IMAGE` (default `ubuntu:24.04`) and SHALL 
 - **THEN** the build fails with a message that only Ubuntu and Debian are supported
 
 ### Requirement: Desktop flavors
-The build argument `FLAVOR` SHALL select `xfce4` (default) or `gnome`, install that desktop, and record it in the image so the runtime starts the matching session. Any other value SHALL fail the build with a message listing the supported flavors.
+The build argument `FLAVOR` SHALL select `xfce4` (default), `gnome` or `labwc`, install that desktop, and record it in the image so the runtime starts the matching session. `gnome` SHALL run on X11 on `ubuntu:24.04` and `debian:13`, and on Wayland on `ubuntu:26.04`. Any other value SHALL fail the build with a message listing the supported flavors.
 
 #### Scenario: Xfce image
 - **WHEN** the image is built with `FLAVOR=xfce4` or without `FLAVOR`
 - **THEN** the container shows an Xfce desktop
 
+#### Scenario: Wayland image
+- **WHEN** the image is built with `FLAVOR=labwc`
+- **THEN** the container shows a labwc desktop with a waybar panel
+
+#### Scenario: GNOME on Wayland image
+- **WHEN** the image is built with `BASE_IMAGE=ubuntu:26.04` and `FLAVOR=gnome`
+- **THEN** the container shows GNOME Shell with the Ubuntu dock, and no X server runs except Xwayland
+
 #### Scenario: Removed flavor
 - **WHEN** the image is built with `FLAVOR=lxde`
-- **THEN** the build fails with a message naming `xfce4` and `gnome`
+- **THEN** the build fails with a message naming `xfce4`, `gnome` and `labwc`
 
 ### Requirement: Architectures
 The Dockerfile SHALL build natively for `linux/amd64` and `linux/arm64` with `docker buildx build --platform`, without per-architecture Dockerfiles or QEMU helper stages.
@@ -35,7 +43,7 @@ The Dockerfile SHALL build natively for `linux/amd64` and `linux/arm64` with `do
 - **THEN** `vncd` in the image is an aarch64 executable and the desktop starts
 
 ### Requirement: Bundled software
-Every image SHALL contain TigerVNC `Xvnc`, `xrandr`, sudo, a terminal for the flavor, `vim-tiny`, the WenQuanYi Zen Hei font, and Chromium as its web browser (from the xtradeb PPA on Ubuntu, from the archive on Debian). Images SHALL NOT install Xvfb or x11vnc. ffmpeg SHALL be installed only when the build argument `VIDEO` is `true`; its default is `false`. The runtime image SHALL NOT contain Python, Node.js, nginx or supervisord installed by this build.
+Every image SHALL contain sudo, a terminal for the flavor, `vim-tiny`, the WenQuanYi Zen Hei font, and Chromium as its web browser (from the xtradeb PPA on Ubuntu, from the archive on Debian). The X11 images (`xfce4`, and `gnome` on `ubuntu:24.04` and `debian:13`) SHALL contain TigerVNC `Xvnc` and `xrandr`, and SHALL NOT contain ffmpeg. The `labwc` image SHALL contain labwc, wayvnc, wlr-randr, waybar, foot, Xwayland, PipeWire, WirePlumber, pipewire-pulse and ffmpeg. The `gnome` image on `ubuntu:26.04` SHALL contain GNOME Shell, Xwayland, PipeWire, WirePlumber, pipewire-pulse and ffmpeg. Neither Wayland image SHALL contain `Xvnc`. Images SHALL NOT install Xvfb or x11vnc. The build SHALL NOT accept a `VIDEO` build argument as a way to change the image. The runtime image SHALL NOT contain Python, Node.js, nginx or supervisord installed by this build.
 
 #### Scenario: No interpreter stack
 - **WHEN** `which python3 node nginx supervisord` runs in a fresh container
@@ -46,37 +54,57 @@ Every image SHALL contain TigerVNC `Xvnc`, `xrandr`, sudo, a terminal for the fl
 - **THEN** a Chromium entry starts a working browser
 
 #### Scenario: VNC server
-- **WHEN** `which Xvnc xrandr Xvfb x11vnc` runs in a fresh container
-- **THEN** `Xvnc` and `xrandr` are found and `Xvfb` and `x11vnc` are not
+- **WHEN** `which Xvnc xrandr Xvfb x11vnc ffmpeg` runs in a fresh X11 container
+- **THEN** `Xvnc` and `xrandr` are found and `Xvfb`, `x11vnc` and `ffmpeg` are not
+
+#### Scenario: Wayland VNC server
+- **WHEN** `which labwc wayvnc wlr-randr ffmpeg Xvnc` runs in a fresh `labwc` container
+- **THEN** all are found except `Xvnc`
+
+#### Scenario: GNOME on Wayland packages
+- **WHEN** `which gnome-shell Xwayland ffmpeg Xvnc wayvnc` runs in a fresh `gnome` container on `ubuntu:26.04`
+- **THEN** `gnome-shell`, `Xwayland` and `ffmpeg` are found and `Xvnc` and `wayvnc` are not
 
 #### Scenario: Default image without ffmpeg
-- **WHEN** the image is built without `VIDEO`
+- **WHEN** an X11 image is built
 - **THEN** `which ffmpeg` finds nothing in the container
 
 #### Scenario: Video build
-- **WHEN** the image is built with `--build-arg VIDEO=true`
-- **THEN** `which ffmpeg` prints a path in the container
+- **WHEN** an X11 image is built with `--build-arg VIDEO=true`
+- **THEN** the image is the same as without it and `which ffmpeg` finds nothing
 
 ### Requirement: Published images
-On every push to `develop`, CI SHALL build `xfce4` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, and `gnome` on `ubuntu:24.04` and `debian:13`, each for `linux/amd64` and `linux/arm64`, run a smoke test of the default and the `VIDEO=true` image, and only then publish multi-arch images to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<distro>-<version>-<flavor>` and `<distro>-<version>-<flavor>-video`, with `latest` pointing at `ubuntu-24.04-xfce4`. Pull requests SHALL build and test without publishing.
+Pull requests and pushes to `main` SHALL build `xfce4` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, `gnome` on `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`, and `labwc` on `ubuntu:26.04`, each for `linux/amd64` and `linux/arm64`, and run a smoke test of each image, without publishing. A release tag such as `5.1.0` or `v5.1.0`, or the monthly scheduled release from `main`, SHALL publish them only after every smoke test passed, as multi-arch images in `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` tagged `<release>-<distro>-<version>-<flavor>`, then `<release>` and `latest` pointing at `ubuntu-26.04-xfce4`. No tag ending in `-video` SHALL be published.
 
 #### Scenario: Pull the default tag
-- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:latest` runs on an arm64 host after a push to `develop`
-- **THEN** it pulls an arm64 image that starts an Xfce desktop on Ubuntu 24.04
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:latest` runs on an arm64 host after a release
+- **THEN** it pulls an arm64 image that starts an Xfce desktop on Ubuntu 26.04
 
 #### Scenario: Pull a GNOME tag
-- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:debian-13-gnome` runs after a push to `develop`
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<release>-debian-13-gnome` runs after a release
 - **THEN** an image for the host architecture is pulled and starts GNOME Shell
 
+#### Scenario: Pull a Wayland tag
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<release>-ubuntu-26.04-labwc` runs after a release
+- **THEN** an image for the host architecture is pulled and starts labwc
+
+#### Scenario: Pull GNOME on Wayland
+- **WHEN** `docker pull ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<release>-ubuntu-26.04-gnome` runs after a release
+- **THEN** an image for the host architecture is pulled and starts GNOME Shell on Wayland
+
+#### Scenario: No video tags
+- **WHEN** a release is published
+- **THEN** no tag of that release ends in `-video`
+
 #### Scenario: Failed smoke test
-- **WHEN** one image of a push fails its smoke test
-- **THEN** no tag of that base and flavor is updated
+- **WHEN** one image of a release fails its smoke test
+- **THEN** no tag of that release is published
 
 ### Requirement: GNOME flavor
-The build argument `FLAVOR=gnome` SHALL install GNOME Shell for `ubuntu:24.04` and `debian:13`. On Ubuntu the image SHALL use the Ubuntu session and Ubuntu's default look: Yaru theme and icons, the Ubuntu wallpaper and the Ubuntu dock. On Debian it SHALL use the GNOME session with Debian's defaults. On `ubuntu:26.04` the build SHALL fail with a message that GNOME there has no X11 session.
+The build argument `FLAVOR=gnome` SHALL install GNOME Shell for `ubuntu:24.04`, `ubuntu:26.04` and `debian:13`. On Ubuntu the image SHALL use the Ubuntu session and Ubuntu's default look: Yaru theme and icons, the Ubuntu wallpaper and the Ubuntu dock. On Debian it SHALL use the GNOME session with Debian's defaults. On `ubuntu:26.04` the image SHALL NOT need a GPU, `/dev/dri`, `/dev/fuse` or a kernel module.
 
 #### Scenario: Ubuntu GNOME build
-- **WHEN** the image is built with `--build-arg FLAVOR=gnome` on `ubuntu:24.04`
+- **WHEN** the image is built with `--build-arg FLAVOR=gnome` on `ubuntu:24.04` or `ubuntu:26.04`
 - **THEN** the build succeeds and the browser client shows GNOME Shell with the Ubuntu wallpaper and dock
 
 #### Scenario: Debian GNOME build
@@ -84,8 +112,12 @@ The build argument `FLAVOR=gnome` SHALL install GNOME Shell for `ubuntu:24.04` a
 - **THEN** the build succeeds and the browser client shows GNOME Shell
 
 #### Scenario: Unsupported base
-- **WHEN** the image is built with `--build-arg BASE_IMAGE=ubuntu:26.04 --build-arg FLAVOR=gnome`
-- **THEN** the build fails and the output says GNOME on that base has no X11 session
+- **WHEN** the image is built with `--build-arg BASE_IMAGE=ubuntu:22.04 --build-arg FLAVOR=gnome`
+- **THEN** the build fails with a message naming the supported bases
+
+#### Scenario: No devices on Wayland
+- **WHEN** a `gnome` container on `ubuntu:26.04` runs with plain `docker run`, without `--privileged` or `--device`
+- **THEN** GNOME Shell starts and the browser client shows it
 
 ### Requirement: GNOME dock
 In the `gnome` flavor the dock SHALL show Chromium, Files and Terminal from the first start of the session.
@@ -105,8 +137,33 @@ Every image SHALL set one workspace as the system default for both the `xfce4` a
 - **WHEN** a new container of a `gnome` image on `ubuntu:24.04` or `debian:13` starts, with or without `USER=doro`
 - **THEN** `xprop -root _NET_NUMBER_OF_DESKTOPS` on display `:1` reports 1, and the dock and the overview work
 
+#### Scenario: New GNOME on Wayland container
+- **WHEN** a new container of a `gnome` image on `ubuntu:26.04` starts, with or without `USER=doro`
+- **THEN** as the desktop user `gsettings get org.gnome.mutter dynamic-workspaces` prints `false` and `gsettings get org.gnome.desktop.wm.preferences num-workspaces` prints `1`, and the dock and the overview work
+
 #### Scenario: User adds workspaces
 - **WHEN** a user raises the number of workspaces in Xfce's Workspaces settings (xfconf `xfwm4` `/general/workspace_count`)
 - **THEN** the desktop shows that number of workspaces
-- **WHEN** a user of a `gnome` container runs `gsettings set org.gnome.desktop.wm.preferences num-workspaces 3`, or turns dynamic workspaces back on with `gsettings set org.gnome.mutter dynamic-workspaces true`
-- **THEN** the desktop shows three workspaces, or GNOME's dynamic workspaces
+
+### Requirement: Wayland flavor
+The `labwc` flavor SHALL be built on `ubuntu:26.04` only; on any other base the build SHALL fail with a message naming Ubuntu 26.04. The `labwc` image SHALL configure labwc with a root menu that starts the terminal and Chromium, window decorations, a wallpaper and a waybar panel with a launcher, a task list, a clock and a volume indicator. Programs SHALL use the Yaru GTK theme, icon theme and cursor and the Ubuntu font, and the window decorations and panel SHALL use Yaru's colours. The background SHALL be a plain colour, and the image SHALL carry no wallpaper pictures. Chromium SHALL run as a native Wayland client. X11 programs SHALL run through Xwayland without extra configuration. A PipeWire drop-in SHALL create a null sink named `vncd` and make it the default sink. The image SHALL NOT need `/dev/dri`, `/dev/snd` or a kernel module.
+
+#### Scenario: Unsupported base
+- **WHEN** the image is built with `BASE_IMAGE=debian:13` and `FLAVOR=labwc`
+- **THEN** the build fails with a message that the flavor needs Ubuntu 26.04
+
+#### Scenario: Native Wayland browser
+- **WHEN** Chromium is started from the panel
+- **THEN** its process runs with `--ozone-platform=wayland` and its window appears in the panel's task list
+
+#### Scenario: Yaru theme
+- **WHEN** a GTK program asks GSettings for `org.gnome.desktop.interface gtk-theme`
+- **THEN** the theme is `Yaru`
+
+#### Scenario: X11 program
+- **WHEN** `xeyes` or another X11 program is started in the terminal
+- **THEN** its window appears on the desktop
+
+#### Scenario: Default sound output
+- **WHEN** `pactl get-default-sink` runs as the desktop user
+- **THEN** it prints `vncd`

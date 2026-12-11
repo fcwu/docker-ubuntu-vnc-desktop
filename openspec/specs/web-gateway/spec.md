@@ -1,7 +1,7 @@
 # web-gateway Specification
 
 ## Purpose
-Defines the HTTP and HTTPS interface of the container: the browser VNC client, the API it uses for health, state and resizing, the video stream with sound, and access control.
+Defines the HTTP and HTTPS interface of the container: the browser VNC client, the API it uses for health, state and resizing, the WebRTC stream with sound on Wayland, and access control.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 - **THEN** it completes the RFB handshake with Xvnc
 
 ### Requirement: State API
-`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"videoAvailable":bool}}}`, where `videoAvailable` is true when `ffmpeg` was found on `PATH` at startup. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video` SHALL be accepted and ignored.
+`GET /api/state` SHALL return `{"code":200,"data":{"id":N,"width":W,"height":H,"config":{"fixedResolution":bool,"sizeChangedCount":C,"webrtcAvailable":bool}}}`, where `webrtcAvailable` is true in the Wayland flavors (`labwc`, and `gnome` on `ubuntu:26.04`) when the WebRTC UDP socket is bound. `config` SHALL NOT carry `videoAvailable`. In the `labwc` flavor with `VNC_PASSWORD` set, `config` SHALL also carry `vncUsername`, the desktop user's name, which the web client sends with the password so the credentials dialog asks only for the password. When the query parameter `id` is greater than or equal to the current state id, the request SHALL wait up to 30 seconds for a state change (health, size or restart) before answering. The query parameter `video` SHALL be accepted and ignored.
 
 #### Scenario: Long polling
 - **WHEN** a client requests `/api/state?id=<current id>` and nothing changes
@@ -29,6 +29,14 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 #### Scenario: Immediate answer for stale id
 - **WHEN** a client requests `/api/state?id=-1`
 - **THEN** the response arrives immediately
+
+#### Scenario: WebRTC flag
+- **WHEN** a client requests `/api/state?id=-1` from a `labwc` container or a `gnome` container on `ubuntu:26.04`
+- **THEN** `config.webrtcAvailable` is `true` and `config` has no `videoAvailable`
+
+#### Scenario: Password-only login on labwc
+- **WHEN** a `labwc` container runs with `VNC_PASSWORD` and a browser opens the web client
+- **THEN** the credentials dialog shows only the password field, and the password alone connects
 
 ### Requirement: Health API
 `GET /api/health` SHALL return status 200 with body `success` when every supervised program is running, and status 503 otherwise. The same endpoint SHALL be served without authentication on 127.0.0.1:6079 so the image health check works when `HTTP_PASSWORD` is set.
@@ -55,21 +63,6 @@ A WebSocket upgrade on any path ending in `/websockify` SHALL be bridged to the 
 #### Scenario: Fallback restart
 - **WHEN** the RANDR resize fails
 - **THEN** the X group restarts at the requested size and the response is `{"code":200}`
-
-### Requirement: Video mode with sound
-`GET /api/live.flv` SHALL stream the screen as H.264 in FLV at 20 fps, with audio captured from the ALSA loopback device paired with `ALSADEV` (`hw:N,0` → `hw:N,1`, default `hw:2,1`) when `/dev/snd` exists. Opening the client with `?video` in the URL query or fragment SHALL play this stream instead of the VNC canvas while keyboard and mouse still go through VNC. The encoder SHALL stop when the client disconnects or stops reading the stream for 10 seconds. When ffmpeg is not installed, `/api/live.flv` SHALL return status 503 with a message naming the `VIDEO=true` build argument, and the client SHALL show the VNC view instead of the video.
-
-#### Scenario: Video without a sound device
-- **WHEN** `/api/live.flv` is requested on a container without `/dev/snd`
-- **THEN** the response is a `video/x-flv` stream that contains video only
-
-#### Scenario: Image without ffmpeg
-- **WHEN** a browser opens `/?video` on an image built without `VIDEO=true`
-- **THEN** the desktop is shown through VNC and `/api/live.flv` returns 503
-
-#### Scenario: Encoder cleanup
-- **WHEN** the browser tab playing the video is closed
-- **THEN** no ffmpeg process remains 15 seconds later
 
 ### Requirement: HTTP basic authentication
 When `HTTP_PASSWORD` is set, every request on the public HTTP ports, including WebSocket upgrades, SHALL require HTTP basic authentication with user name `USER` (default `root`) and that password, and SHALL answer 401 with a `WWW-Authenticate: Basic` header otherwise.
@@ -150,7 +143,7 @@ The gateway SHALL work behind a reverse proxy that terminates TLS and forwards r
 - **THEN** the desktop is shown and the WebSocket connects to `wss://example.test/desk/websockify`
 
 ### Requirement: Live fit-to-window button
-The noVNC control bar of the web client SHALL have an icon button with the tooltip "Fit desktop to window", placed after the full screen button. Clicking it SHALL make the client page send `GET api/reset?w=W&h=H` with the size of the VNC view and show "Resizing the desktop to WxH..." until the request returns, without asking for confirmation. The client SHALL NOT reload the page or the noVNC frame afterwards: noVNC keeps its connection and shows the desktop at the new size with its windows. When `RESOLUTION` is set, the button SHALL be disabled and its tooltip SHALL say that the screen size is fixed by `RESOLUTION`. When noVNC is opened without the client page around it, the button SHALL be hidden. The tooltip strings SHALL go through noVNC's localization function.
+The dock of the web client SHALL have an icon button with the tooltip "Fit desktop to window", placed before the full screen button. Clicking it SHALL make the client page send `GET api/reset?w=W&h=H` with the size of the VNC view and show "Resizing the desktop to WxH..." until the request returns, without asking for confirmation. The client SHALL NOT reload the page or the noVNC frame afterwards: noVNC keeps its connection and shows the desktop at the new size with its windows. When `RESOLUTION` is set, the button SHALL be disabled and its tooltip SHALL say that the screen size is fixed by `RESOLUTION`. When noVNC is opened without the client page around it, the button SHALL be hidden. The tooltip strings SHALL go through noVNC's localization function.
 
 #### Scenario: Resize to the window
 - **WHEN** the desktop is 1024x768 with a terminal window open, the browser's VNC view is 1400x900, and the user clicks the button
@@ -282,3 +275,92 @@ Dropping files from the local file manager onto the VNC view SHALL upload each f
 #### Scenario: Drop from Finder
 - **WHEN** the user drags `report.pdf` from Finder onto the desktop in the browser
 - **THEN** `report.pdf` appears in the desktop user's home directory and the status bar says it was saved there
+
+### Requirement: WebRTC streaming
+In the Wayland flavors (`labwc`, and `gnome` on `ubuntu:26.04`) `vncd` SHALL stream the screen as H.264 and the `vncd` sink as Opus to browsers over WebRTC. All peers SHALL share one UDP port, `WEBRTC_PORT` (default 8443). The ICE candidate SHALL use `WEBRTC_HOST` when set, and otherwise the host of the signaling request, resolved when it is a name. Encoders SHALL run only while at least one peer is connected and SHALL stop within 10 seconds after the last peer leaves. A new peer SHALL receive a decodable picture within 3 seconds after the connection is up. When the screen size changes, peers SHALL receive the new size without reconnecting. When the UDP port cannot be bound, `vncd` SHALL log a warning and report `webrtcAvailable: false`, and the desktop SHALL keep working over VNC.
+
+#### Scenario: Low-delay picture
+- **WHEN** a browser on the same host opens the web client of a `labwc` container, or a `gnome` container on `ubuntu:26.04`, started with `-p 6080:80 -p 8443:8443/udp`
+- **THEN** the page shows the desktop through WebRTC, and a window moved through VNC appears in its new place in the video within 300 ms
+
+#### Scenario: Sound
+- **WHEN** the user turns sound on in the web client and a desktop application plays a sound
+- **THEN** the browser plays it
+
+#### Scenario: Encoder cleanup
+- **WHEN** the last browser tab with a WebRTC view is closed
+- **THEN** no ffmpeg process remains 15 seconds later
+
+#### Scenario: Port in use
+- **WHEN** `WEBRTC_PORT` is already bound inside the container
+- **THEN** the log says so, `/api/state` reports `webrtcAvailable: false` and VNC works
+
+### Requirement: WebRTC signaling
+`GET /api/webrtc` SHALL upgrade to a WebSocket on which the browser sends an SDP offer for receive-only video and audio and `vncd` answers with an SDP answer. The path SHALL follow `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths, SHALL answer 403 when `Sec-Fetch-Site` is `cross-site`, and SHALL answer 404 in the X11 flavors. The UDP socket SHALL drop datagrams that do not belong to a peer created through signaling.
+
+#### Scenario: Cross-site page
+- **WHEN** a page on another site opens a WebSocket to `/api/webrtc`
+- **THEN** the upgrade is refused with 403
+
+#### Scenario: Password
+- **WHEN** the container runs with `HTTP_PASSWORD` and a client opens `/api/webrtc` without credentials
+- **THEN** the response is 401
+
+### Requirement: Web client WebRTC view
+When `api/state` reports `webrtcAvailable`, the web client SHALL show the WebRTC video over the noVNC canvas, scaled the same way, while keyboard and mouse still go through VNC. Sound SHALL start muted and a control SHALL turn it on. When no WebRTC connection is up after 5 seconds, or it drops, the client SHALL remove the video so the VNC picture shows, and SHALL try WebRTC again on the next VNC reconnect. `?webrtc=0` in the URL query or fragment SHALL keep the client on the VNC picture.
+
+#### Scenario: UDP blocked
+- **WHEN** the container runs without publishing the UDP port and a browser opens the web client
+- **THEN** the desktop shows through VNC within 6 seconds and can be used
+
+#### Scenario: Opt out
+- **WHEN** a browser opens `/?webrtc=0` on a `labwc` container
+- **THEN** no peer connection is created and the desktop shows through VNC
+
+### Requirement: Resize with the browser window
+When the browser window of the client page changes size, the client SHALL send `GET api/reset?w=W&h=H` with the size of the VNC view once the size has not changed for 500 ms, if all of these hold: automatic resize is on, `RESOLUTION` is not set, noVNC is connected, the page is visible, and W x H differs from the screen size the client last asked for or saw. It SHALL NOT reload the page or the noVNC frame, and SHALL NOT show the "Resizing the desktop" message for an automatic resize; a failure SHALL be shown as with the button. At most one resize request SHALL run at a time; a size change during a request SHALL be applied after it returns. When a hidden page becomes visible at a new size, the client SHALL resize then.
+
+noVNC's Settings panel SHALL have a toggle "Resize desktop with window", on by default. The client SHALL keep the choice in the browser's local storage and apply it to later page loads. Turning it on SHALL resize to the current view at once when the sizes differ. When `RESOLUTION` is set, the toggle SHALL be disabled. The label SHALL go through noVNC's localization function. The "Fit desktop to window" button SHALL keep working with the toggle on or off.
+
+#### Scenario: Desktop follows the window
+- **WHEN** the toggle is on, the desktop is 1400x900 and the user makes the browser window smaller so the VNC view is 1200x800
+- **THEN** about half a second after the window stops changing, the desktop becomes 1200x800 over the same noVNC connection
+
+#### Scenario: Toggle off
+- **WHEN** the user turns the toggle off and resizes the browser window
+- **THEN** the desktop keeps its size, and after a page reload the toggle is still off
+
+#### Scenario: Fixed resolution
+- **WHEN** the container runs with `RESOLUTION=1920x1080` and the browser window changes size
+- **THEN** no resize request is sent and the toggle is disabled
+
+### Requirement: Floating dock
+The web client SHALL replace noVNC's side control bar with a dock at the top center of the page. The dock SHALL show the connection state and screen size, and SHALL have controls for: sound (only while the WebRTC picture is shown), the on-screen keyboard (touch devices only), extra keys (Ctrl, Alt, Windows, Tab, Esc, Ctrl+Alt+Del), clipboard, fit desktop to window, full screen, settings, and pin. The settings popover SHALL have "Resize desktop with window", local scaling, quality, view only and disconnect. Each control SHALL act through noVNC's own button or setting, so its effect and stored value are the same as in noVNC.
+
+The dock SHALL hide 2 seconds after the pointer leaves it and leave a handle at the top center of the page. It SHALL show again only when the pointer touches the handle or the handle is tapped; the pointer elsewhere along the top edge SHALL NOT show it. It SHALL stay shown while the pointer is over the dock or an open popover, including a pointer that came to rest on the dock while it was sliding in, and while a popover is open. The pin SHALL keep the dock shown and SHALL be remembered by the browser.
+
+While sound is available and off, the sound control SHALL be highlighted, and a notice "Sound is off" with a "Turn sound on" action SHALL show at the bottom of the page once per page load, for 15 seconds or until the sound is turned on. Clicking a dock control SHALL NOT take keyboard focus from the desktop.
+
+#### Scenario: Dock hides and comes back
+- **WHEN** the page has connected and the pointer stays over the desktop for 2 seconds
+- **THEN** the dock slides out and a handle remains at the top center; moving the pointer onto the handle shows the dock again, and moving it along the top edge away from the handle does not
+
+#### Scenario: Pointer resting on the dock
+- **WHEN** the pointer moves onto the dock while it slides in and then stops moving
+- **THEN** the dock stays shown until the pointer leaves it
+
+#### Scenario: Pinned dock
+- **WHEN** the user pins the dock and reloads the page
+- **THEN** the dock stays shown and does not hide
+
+#### Scenario: Sound reminder
+- **WHEN** a labwc container's page shows the WebRTC picture with the sound off
+- **THEN** the sound control is highlighted and the "Sound is off" notice shows; clicking "Turn sound on" turns the sound on and removes the notice
+
+#### Scenario: Settings through noVNC
+- **WHEN** the user turns on view only in the dock's settings
+- **THEN** noVNC's view only setting is on, the desktop ignores mouse and keyboard, and the setting survives a reload
+
+#### Scenario: X11 image
+- **WHEN** an `xfce4` container's page is open
+- **THEN** the dock has no sound control and no sound notice shows

@@ -34,7 +34,7 @@
 - **WHEN** the browser tab playing the video is closed
 - **THEN** no ffmpeg process remains 15 seconds later
 
-#### Scenario: Video mode on Wayland
+#### Scenario: Video mode on labwc
 - **WHEN** `/api/live.flv` is requested in the `labwc` flavor or in `gnome` on `ubuntu:26.04`
 - **THEN** the response is 503 and no ffmpeg is started
 

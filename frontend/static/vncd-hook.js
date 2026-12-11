@@ -21,12 +21,15 @@
 //    the sound on. Without a picture after 5 seconds, or when the
 //    connection drops, the video goes away and the VNC picture shows.
 //    ?webrtc=0 on the page keeps the VNC picture.
+// 8. Replaces noVNC's side control bar with the floating dock of
+//    vncd-dock.js, whose controls drive the buttons above.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
 import UI from './novnc/app/ui.js';
 import _ from './novnc/app/localization.js';
 import { isTouchDevice } from './novnc/core/util/browser.js';
+import './vncd-dock.js';
 
 let last = null;
 let lastRfb = null;

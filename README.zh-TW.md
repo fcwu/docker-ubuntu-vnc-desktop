@@ -30,10 +30,10 @@ docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-deskto
 
 <img src="screenshots/ubuntu-26.04-xfce4.jpg" width=700/>
 
-左邊 noVNC 控制列有兩個設定要注意：
+工具列浮在頁面頂端中央，滑鼠離開兩秒後會收起，只留一個小把手；把滑鼠移到最上緣就會再出現，按圖釘可以讓它一直顯示。工具列上有兩個設定要注意：
 
-- **聲音預設關閉。** `labwc` 和 Ubuntu 26.04 的 `gnome` 要按喇叭按鈕才聽得到桌面的聲音；每次打開頁面都會從靜音開始。按鈕在 WebRTC 畫面開始播放後才出現。其他 image 沒有聲音。
-- **桌面大小跟著瀏覽器視窗。** 想固定大小，到設定面板（齒輪）關掉 **Resize desktop with window**；瀏覽器會記住這個選擇。
+- **聲音預設關閉。** `labwc` 和 Ubuntu 26.04 的 `gnome` 要按橘色的喇叭按鈕才聽得到桌面的聲音；每次打開頁面都會從靜音開始。按鈕在 WebRTC 畫面開始播放後才出現。其他 image 沒有聲音。
+- **桌面大小跟著瀏覽器視窗。** 想固定大小，到設定（齒輪）關掉 **Resize desktop with window**；瀏覽器會記住這個選擇。
 
 ### Image tag
 
@@ -62,12 +62,12 @@ Image 發佈在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，支援 `linux/amd64` 
 
 ## 功能
 
-- **影音**：用 `labwc` 或 Ubuntu 26.04 的 `gnome`，桌面畫面和聲音透過 WebRTC 送到瀏覽器。聲音預設關閉，每次載入頁面後要按控制列的喇叭按鈕。見 [Wayland 桌面的影音](#wayland-桌面的影音)。X11 image 只有 VNC 畫面。
+- **影音**：用 `labwc` 或 Ubuntu 26.04 的 `gnome`，桌面畫面和聲音透過 WebRTC 送到瀏覽器。聲音預設關閉，每次載入頁面後要按工具列的喇叭按鈕。見 [Wayland 桌面的影音](#wayland-桌面的影音)。X11 image 只有 VNC 畫面。
 - **Agent API 與 MCP**：給 AI agent 截圖、操作滑鼠鍵盤、列出視窗；見 [Agent API 與 MCP](#agent-api-與-mcp)。
-- **桌面大小跟著瀏覽器視窗。** 停止調整視窗半秒後，桌面換成新的大小；開著的視窗會保留，連線不中斷。想固定大小，在 noVNC 設定面板關掉 **Resize desktop with window**，之後用 **Fit desktop to window** 按鈕或打開 `/resize` 手動調整一次。多個瀏覽器同時看同一個容器且都開著這個設定時，最後調整視窗的那個決定桌面大小。設了 `RESOLUTION=1920x1080` 就固定大小，設定和按鈕都會停用。
+- **桌面大小跟著瀏覽器視窗。** 停止調整視窗半秒後，桌面換成新的大小；開著的視窗會保留，連線不中斷。想固定大小，在工具列的設定關掉 **Resize desktop with window**，之後用 **Fit desktop to window** 按鈕或打開 `/resize` 手動調整一次。多個瀏覽器同時看同一個容器且都開著這個設定時，最後調整視窗的那個決定桌面大小。設了 `RESOLUTION=1920x1080` 就固定大小，設定和按鈕都會停用。
 - **拖檔案進桌面**：從檔案管理員拖到瀏覽器裡的桌面上，檔案會存到桌面使用者的家目錄；同名檔案存成 `name (1).ext`，狀態列會顯示進度。Script 也能上傳：`curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`。
 - **輸入中文、日文、韓文**：直接用你電腦上的輸入法，候選字視窗出現在游標旁邊，選好的字送進桌面上有焦點的視窗。桌面不需要裝輸入法。
-- **剪貼簿**雙向同步，支援所有 Unicode 文字。自動同步需要 HTTPS 或 `http://localhost`，其他情況用 noVNC 的剪貼簿面板。
+- **剪貼簿**雙向同步，支援所有 Unicode 文字。自動同步需要 HTTPS 或 `http://localhost`，其他情況用工具列的剪貼簿按鈕。
 - **Chromium** 每個 image 都有。Ubuntu 自己的 `chromium` 套件會裝 snap，容器裡跑不起來，所以 Ubuntu image 改用 [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps) 的 deb。
 - **HTTPS 與子路徑**：透過 reverse proxy；見 [放在 reverse proxy 後面](#放在-reverse-proxy-後面)。
 - **額外程式**跟著桌面啟動、結束後自動重啟；見 [額外程式](#額外程式)。
@@ -103,7 +103,7 @@ docker run -p 6080:80 -p 5900:5900 \
 
 ## Wayland 桌面的影音
 
-`labwc` 和 Ubuntu 26.04 的 `gnome` 透過 WebRTC 把桌面以 H.264 影像加 Opus 聲音送到瀏覽器，host 不需要音效裝置或 kernel module。鍵盤滑鼠仍走 VNC。除了網頁 port 也要開 WebRTC 的 UDP port，打開頁面後按 noVNC 控制列的喇叭按鈕開聲音：
+`labwc` 和 Ubuntu 26.04 的 `gnome` 透過 WebRTC 把桌面以 H.264 影像加 Opus 聲音送到瀏覽器，host 不需要音效裝置或 kernel module。鍵盤滑鼠仍走 VNC。除了網頁 port 也要開 WebRTC 的 UDP port，打開頁面後按工具列的喇叭按鈕開聲音：
 
 ```shell
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc

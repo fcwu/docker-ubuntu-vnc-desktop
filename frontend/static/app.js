@@ -50,13 +50,15 @@
 
   async function getJSON(path, params) {
     // fetch() rejects URLs with user:password@, which the page URL carries
-    // when credentials were typed into the address bar. The browser still
-    // sends the cached basic-auth header for the stripped URL.
+    // when credentials were typed into the address bar.
     const url = new URL(path, location.href);
     url.username = '';
     url.password = '';
     url.search = new URLSearchParams(params).toString();
     const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' });
+    // The session ended (log out, restart, idle): the reload shows the
+    // login page.
+    if (res.status === 401) location.reload();
     if (!res.ok) throw new Error(path + ': HTTP ' + res.status);
     return res.json();
   }

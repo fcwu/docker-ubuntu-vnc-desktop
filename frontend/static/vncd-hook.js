@@ -13,15 +13,13 @@
 // 5. Lets the browser's input method type into the desktop: noVNC's
 //    keyboard listens on a text field instead of the canvas, and text the
 //    input method commits is typed by vncd through /api/type.
-// 6. Fills in the user name that wayvnc (labwc flavor) asks for, so the
-//    credentials dialog shows only the password field.
-// 7. Shows the desktop over WebRTC when the server offers it (labwc
+// 6. Shows the desktop over WebRTC when the server offers it (labwc
 //    flavor): a <video> lies on the noVNC canvas without taking input, and
 //    keyboard and mouse still go through VNC. A control bar button turns
 //    the sound on. Without a picture after 5 seconds, or when the
 //    connection drops, the video goes away and the VNC picture shows.
 //    ?webrtc=0 on the page keeps the VNC picture.
-// 8. Replaces noVNC's side control bar with the floating dock of
+// 7. Replaces noVNC's side control bar with the floating dock of
 //    vncd-dock.js, whose controls drive the buttons above.
 //
 // The state is polled instead of taken from RFB events: a connection can
@@ -54,33 +52,9 @@ setInterval(() => {
     lastRfb = UI.rfb;
     detachRfbClipboard(UI.rfb);
     installImeBridge(UI.rfb);
-    UI.rfb.addEventListener('credentialsrequired', fillUsername);
   }
   webrtcTick();
 }, 250);
-
-// ---------------------------------------------------------------------------
-// User name for wayvnc
-
-// Runs after noVNC's own listener has opened the dialog.
-async function fillUsername(e) {
-  if (e.detail.types.indexOf('username') === -1) return;
-  let name;
-  try {
-    const url = new URL('../../api/state', location.href);
-    url.username = '';
-    url.password = '';
-    url.search = 'id=-1';
-    const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' });
-    name = (await res.json()).data.config.vncUsername;
-  } catch (err) {
-    return;
-  }
-  if (!name) return;
-  document.getElementById('noVNC_username_input').value = name;
-  document.getElementById('noVNC_username_block').classList.add('noVNC_hidden');
-  document.getElementById('noVNC_password_input').focus();
-}
 
 // ---------------------------------------------------------------------------
 // Clipboard

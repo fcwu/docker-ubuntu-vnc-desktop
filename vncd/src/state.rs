@@ -157,9 +157,8 @@ pub struct StateConfig {
     pub size_changed_count: u32,
     /// The Wayland desktops stream over WebRTC (`/api/webrtc`).
     pub webrtc_available: bool,
-    /// The user name wayvnc asks for, in the labwc flavor with a password.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vnc_username: Option<String>,
+    /// A web password guards the page, so the dock offers to log out.
+    pub web_password: bool,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -293,9 +292,7 @@ impl AppState {
                 fixed_resolution: self.cfg.resolution.is_some(),
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
                 webrtc_available: self.webrtc().is_some(),
-                vnc_username: (self.cfg.desktop == crate::config::Desktop::Labwc
-                    && self.cfg.vnc_password.is_some())
-                .then(|| self.cfg.user.clone()),
+                web_password: self.cfg.web_password.is_some(),
             },
         }
     }

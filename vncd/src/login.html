@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>DeskDuet</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center; background: #2c001e;
+    background: radial-gradient(circle at 30% 20%, #5e2750, #2c001e 70%);
+    font: 14px/1.4 Ubuntu, "Noto Sans", system-ui, sans-serif; color: #e8e8ea; }
+  form { width: min(320px, calc(100vw - 48px)); padding: 28px 24px 24px; border-radius: 14px;
+    background: rgba(28, 29, 34, 0.86); border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); }
+  h1 { margin: 0 0 20px; font-size: 20px; font-weight: 500; letter-spacing: 0.01em; }
+  label { display: block; margin-bottom: 6px; font-size: 12.5px; color: #a9a9b3; }
+  input { box-sizing: border-box; width: 100%; padding: 9px 11px; border-radius: 9px; font: inherit;
+    color: #fff; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.18);
+    outline: none; }
+  input:focus { border-color: #e95420; box-shadow: 0 0 0 3px rgba(233, 84, 32, 0.25); }
+  button { width: 100%; margin-top: 16px; padding: 9px; border: 0; border-radius: 9px; font: inherit;
+    font-weight: 500; color: #fff; background: #e95420; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  #msg { min-height: 18px; margin: 10px 0 0; font-size: 12.5px; color: #ff8a65; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>DeskDuet</h1>
+  <label for="pw" id="pwl">Password</label>
+  <input id="pw" type="password" autocomplete="current-password" autofocus required>
+  <button id="go" type="submit">Log in</button>
+  <p id="msg" role="alert"></p>
+</form>
+<script>
+(() => {
+  const zh = /^zh\b/i.test(navigator.language || '');
+  const t = zh
+    ? { pw: '密碼', go: '登入', wrong: '密碼錯誤', many: '錯誤次數太多，請稍後再試', fail: '無法登入，請再試一次' }
+    : { pw: 'Password', go: 'Log in', wrong: 'Wrong password', many: 'Too many wrong passwords. Try again later', fail: 'Cannot log in. Try again' };
+  if (zh) document.documentElement.lang = 'zh-TW';
+  document.getElementById('pwl').textContent = t.pw;
+  const go = document.getElementById('go');
+  go.textContent = t.go;
+  const pw = document.getElementById('pw');
+  const msg = document.getElementById('msg');
+  // The page is served at any path the browser asked for; the API is at
+  // the root the page belongs to, so post relative to the directory.
+  const login = new URL('api/login', location.href.replace(/[?#].*$/, '').replace(/[^/]*$/, ''));
+  login.username = '';
+  login.password = '';
+  document.getElementById('f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    msg.textContent = '';
+    try {
+      const res = await fetch(login.toString(), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw.value }),
+      });
+      if (res.status === 204) {
+        location.reload();
+        return;
+      }
+      msg.textContent = res.status === 401 ? t.wrong : res.status === 429 ? t.many : t.fail;
+    } catch (_) {
+      msg.textContent = t.fail;
+    }
+    go.disabled = false;
+    pw.select();
+  });
+})();
+</script>
+</body>
+</html>

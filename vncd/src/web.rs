@@ -1,5 +1,6 @@
 //! HTTP gateway: web client, API, VNC WebSocket bridge and FLV stream.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,16 +8,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tower::{Layer, ServiceExt as _};
@@ -25,9 +24,11 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{info, warn};
 
 use crate::agent::{self, Bounds, InputRequest};
+use crate::auth::{self, Auth, Guess, SessionEnd};
 use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, Resolution, VNC_PORT};
 use crate::mcp;
+use crate::rfbclient;
 use crate::state::{AppState, ResetOutcome};
 use crate::upload;
 
@@ -37,51 +38,172 @@ pub const RESET_WAIT: Duration = Duration::from_secs(40);
 #[derive(Clone)]
 struct Ctx {
     state: Arc<AppState>,
+    auth: Option<Arc<Auth>>,
+    /// The VNC server `/websockify` bridges to, on 127.0.0.1.
+    vnc_port: u16,
 }
 
-/// Credentials checked on the public listeners.
-#[derive(Clone)]
-pub struct BasicAuth {
-    expected: Vec<u8>,
-}
-
-impl BasicAuth {
-    pub fn from_config(cfg: &Config) -> Option<Self> {
-        cfg.http_password.as_ref().map(|pw| Self {
-            expected: format!("{}:{}", cfg.user, pw).into_bytes(),
-        })
-    }
-
-    fn check(&self, headers: &HeaderMap) -> bool {
-        let Some(value) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-        else {
-            return false;
-        };
-        let Some(encoded) = value
-            .strip_prefix("Basic ")
-            .or_else(|| value.strip_prefix("basic "))
-        else {
-            return false;
-        };
-        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) else {
-            return false;
-        };
-        decoded.len() == self.expected.len() && bool::from(decoded.ct_eq(&self.expected))
+impl Ctx {
+    /// The cookie path: the page root, under `RELATIVE_URL_ROOT`.
+    fn cookie_path(&self) -> String {
+        match &self.state.cfg.relative_url_root {
+            Some(r) => format!("/{r}/"),
+            None => "/".into(),
+        }
     }
 }
 
-async fn require_auth(State(auth): State<BasicAuth>, req: Request, next: Next) -> Response {
-    if auth.check(req.headers()) {
+/// The web password guard, when `WEB_PASSWORD` (or `HTTP_PASSWORD`) is set.
+pub fn web_auth(cfg: &Config) -> Option<Arc<Auth>> {
+    cfg.web_password.as_deref().map(Auth::new)
+}
+
+const LOGIN_PAGE: &str = include_str!("login.html");
+
+/// The client address of a request; unspecified when the listener did not
+/// record it (tests).
+fn peer_ip(req: &Request) -> IpAddr {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip())
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+}
+
+fn is_cross_site(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v != "same-origin" && v != "none")
+}
+
+/// Let a request through with a live session or the password, and answer
+/// everything else with 401: the login page for pages, nothing otherwise.
+async fn require_access(State(auth): State<Arc<Auth>>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if path == "/api/login" {
         return next.run(req).await;
     }
-    let mut res = StatusCode::UNAUTHORIZED.into_response();
-    res.headers_mut().insert(
-        header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Basic realm=\"Private Property\""),
-    );
-    res
+    let cookie = req
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| auth::session_cookie(v).map(str::to_string));
+    if let Some(end) = cookie.and_then(|t| auth.use_session(&t)) {
+        req.extensions_mut().insert(end);
+        return next.run(req).await;
+    }
+    let password = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(auth::header_password);
+    if let Some(pw) = password {
+        match auth.guess(peer_ip(&req), &pw).await {
+            Guess::Right => {
+                req.extensions_mut().insert(SessionEnd::never());
+                return next.run(req).await;
+            }
+            Guess::Wrong => {}
+            Guess::Blocked => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        }
+    }
+    let page = req.method() == axum::http::Method::GET
+        && !path.starts_with("/api/")
+        && path != "/websockify";
+    if page {
+        let mut res = (StatusCode::UNAUTHORIZED, Html(LOGIN_PAGE)).into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return res;
+    }
+    StatusCode::UNAUTHORIZED.into_response()
+}
+
+/// Ends a WebSocket when the session that opened it ends.
+struct Ended(SessionEnd);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Ended {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Ended(
+            parts
+                .extensions
+                .get::<SessionEnd>()
+                .cloned()
+                .unwrap_or_else(SessionEnd::never),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    password: String,
+}
+
+async fn api_login(State(ctx): State<Ctx>, req: Request) -> Response {
+    let Some(auth) = ctx.auth.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if is_cross_site(req.headers()) {
+        return (StatusCode::FORBIDDEN, "cross-site request").into_response();
+    }
+    if !is_json(req.headers()) {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    let ip = peer_ip(&req);
+    let secure = req
+        .headers()
+        .get("x-forwarded-proto")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+    let Ok(body) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(LoginBody { password }) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match auth.guess(ip, password.as_bytes()).await {
+        Guess::Right => {
+            let token = auth.create_session();
+            let cookie = auth::set_cookie(Some(&token), &ctx.cookie_path(), secure);
+            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+        }
+        Guess::Wrong => {
+            info!("login: wrong password from {ip}");
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+        Guess::Blocked => {
+            warn!("login: too many wrong passwords from {ip}");
+            StatusCode::TOO_MANY_REQUESTS.into_response()
+        }
+    }
+}
+
+async fn api_logout(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
+    let Some(auth) = ctx.auth.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if is_cross_site(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-site request").into_response();
+    }
+    for v in headers.get_all(header::COOKIE).iter() {
+        if let Some(t) = v.to_str().ok().and_then(auth::session_cookie) {
+            auth.end_session(t);
+        }
+    }
+    let cookie = auth::set_cookie(None, &ctx.cookie_path(), false);
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
 }
 
 /// Map a request path onto the router's paths: strip `RELATIVE_URL_ROOT`
@@ -121,10 +243,20 @@ fn rewrite_uri(uri: &Uri, root: Option<&str>) -> Option<Uri> {
 /// Build the service for one listener.
 pub fn app(
     state: Arc<AppState>,
-    auth: Option<BasicAuth>,
+    auth: Option<Arc<Auth>>,
+) -> axum::routing::RouterIntoService<Body> {
+    app_with_vnc(state, auth, VNC_PORT)
+}
+
+fn app_with_vnc(
+    state: Arc<AppState>,
+    auth: Option<Arc<Auth>>,
+    vnc_port: u16,
 ) -> axum::routing::RouterIntoService<Body> {
     let ctx = Ctx {
         state: state.clone(),
+        auth: auth.clone(),
+        vnc_port,
     };
     // no-cache makes browsers check Last-Modified, so an upgraded image's
     // pages and scripts take effect on the next load.
@@ -145,6 +277,8 @@ pub fn app(
     let mut router = Router::new()
         .merge(agent_routes)
         .merge(type_route)
+        .route("/api/login", post(api_login))
+        .route("/api/logout", post(api_logout))
         .route("/api/state", get(api_state))
         .route("/api/health", get(api_health))
         .route("/api/reset", get(api_reset))
@@ -159,7 +293,7 @@ pub fn app(
         .fallback_service(frontend)
         .with_state(ctx);
     if let Some(a) = auth {
-        router = router.layer(middleware::from_fn_with_state(a, require_auth));
+        router = router.layer(middleware::from_fn_with_state(a, require_access));
     }
     let root = state.cfg.relative_url_root.clone();
     // Rewriting has to happen before routing, so it wraps the router.
@@ -244,6 +378,7 @@ async fn resize(State(ctx): State<Ctx>) -> Html<&'static str> {
 /// it closes.
 async fn webrtc_ws(
     State(ctx): State<Ctx>,
+    Ended(end): Ended,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
@@ -273,7 +408,12 @@ async fn webrtc_ws(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let fixed = ctx.state.cfg.webrtc_host.clone();
-    ws.on_upgrade(move |ws| webrtc_session(ws, webrtc, fixed, host))
+    ws.on_upgrade(move |ws| async move {
+        tokio::select! {
+            _ = webrtc_session(ws, webrtc, fixed, host) => {}
+            _ = end.wait() => {}
+        }
+    })
 }
 
 async fn webrtc_session(
@@ -338,11 +478,16 @@ async fn webrtc_session(
     }
 }
 
-async fn clipboard_ws(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
+async fn clipboard_ws(State(ctx): State<Ctx>, Ended(end): Ended, ws: WebSocketUpgrade) -> Response {
     let hub = ctx.state.clipboard.clone();
     // Room for JSON escaping; larger text is rejected after parsing.
     ws.max_message_size(8 * clipboard::MAX_TEXT_BYTES)
-        .on_upgrade(move |ws| clipboard_session(ws, hub))
+        .on_upgrade(move |ws| async move {
+            tokio::select! {
+                _ = clipboard_session(ws, hub) => {}
+                _ = end.wait() => {}
+            }
+        })
 }
 
 /// One browser connection to the clipboard: send the current text, then
@@ -660,13 +805,68 @@ async fn api_upload(
     }
 }
 
-async fn websockify(State(ctx): State<Ctx>, ws: WebSocketUpgrade) -> Response {
-    ws.protocols(["binary"])
-        .on_upgrade(move |ws| bridge(ws, ctx.state))
+async fn websockify(State(ctx): State<Ctx>, Ended(end): Ended, ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["binary"]).on_upgrade(move |ws| async move {
+        tokio::select! {
+            _ = bridge(ws, ctx.state, ctx.vnc_port) => {}
+            _ = end.wait() => {}
+        }
+    })
 }
 
-async fn bridge(ws: WebSocket, state: Arc<AppState>) {
-    let tcp = match TcpStream::connect(("127.0.0.1", VNC_PORT)).await {
+/// Read `n` bytes of RFB from the browser, keeping any surplus in `buf`.
+async fn ws_read(ws: &mut WebSocket, buf: &mut Vec<u8>, n: usize) -> Option<Vec<u8>> {
+    while buf.len() < n {
+        match ws.recv().await {
+            Some(Ok(Message::Binary(b))) => buf.extend_from_slice(&b),
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return None,
+            Some(Ok(_)) => {}
+        }
+    }
+    Some(buf.drain(..n).collect())
+}
+
+/// Authenticate to the VNC server, then tell the browser it needs no
+/// authentication. Returns the browser bytes read past the handshake.
+async fn bridge_handshake(
+    ws: &mut WebSocket,
+    tcp: &mut TcpStream,
+    state: &AppState,
+) -> Option<Vec<u8>> {
+    let cfg = &state.cfg;
+    let server = tokio::time::timeout(
+        Duration::from_secs(10),
+        rfbclient::authenticate(tcp, &cfg.user, cfg.vnc_password.as_deref()),
+    )
+    .await
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("the VNC server did not answer")));
+    let bin = |b: &[u8]| Message::Binary(b.to_vec().into());
+    ws.send(bin(rfbclient::VERSION)).await.ok()?;
+    let mut buf = Vec::new();
+    let version = ws_read(ws, &mut buf, 12).await?;
+    if let Err(e) = rfbclient::check_browser_version(&version) {
+        warn!("websockify: {e}");
+        return None;
+    }
+    if let Err(e) = server {
+        warn!("websockify: {e:#}");
+        let reason = format!("vncd could not log in to the VNC server: {e:#}");
+        let _ = ws.send(bin(&rfbclient::browser_failure(&reason))).await;
+        let _ = ws.send(Message::Close(None)).await;
+        return None;
+    }
+    ws.send(bin(&rfbclient::browser_security())).await.ok()?;
+    let choice = ws_read(ws, &mut buf, 1).await?;
+    if let Err(e) = rfbclient::check_browser_choice(choice[0]) {
+        warn!("websockify: {e}");
+        return None;
+    }
+    ws.send(bin(&[0, 0, 0, 0])).await.ok()?;
+    Some(buf)
+}
+
+async fn bridge(mut ws: WebSocket, state: Arc<AppState>, vnc_port: u16) {
+    let mut tcp = match TcpStream::connect(("127.0.0.1", vnc_port)).await {
         Ok(t) => t,
         Err(e) => {
             warn!("websockify: cannot connect to VNC server: {e}");
@@ -674,6 +874,12 @@ async fn bridge(ws: WebSocket, state: Arc<AppState>) {
         }
     };
     let _ = tcp.set_nodelay(true);
+    let Some(rest) = bridge_handshake(&mut ws, &mut tcp, &state).await else {
+        return;
+    };
+    if !rest.is_empty() && tcp.write_all(&rest).await.is_err() {
+        return;
+    }
     let (mut tcp_rd, mut tcp_wr) = tcp.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
     let up = async {
@@ -720,6 +926,7 @@ async fn bridge(ws: WebSocket, state: Arc<AppState>) {
 mod tests {
     use super::*;
     use crate::state::Desktop;
+    use base64::Engine;
     use futures_util::future::BoxFuture;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -846,26 +1053,345 @@ mod tests {
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
     }
 
+    async fn call(
+        svc: &axum::routing::RouterIntoService<Body>,
+        req: axum::http::request::Builder,
+        body: &str,
+    ) -> (StatusCode, HeaderMap, String) {
+        let res = svc
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let (status, headers) = (res.status(), res.headers().clone());
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn login(password: &str) -> (axum::http::request::Builder, String) {
+        (
+            Request::builder()
+                .method("POST")
+                .uri("/api/login")
+                .header(header::CONTENT_TYPE, "application/json"),
+            json!({ "password": password }).to_string(),
+        )
+    }
+
+    /// Log in and return the `Cookie` header for the new session.
+    async fn session(svc: &axum::routing::RouterIntoService<Body>, password: &str) -> String {
+        let (req, body) = login(password);
+        let (status, headers, _) = call(svc, req, &body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let c = headers[header::SET_COOKIE].to_str().unwrap();
+        c.split(';').next().unwrap().to_string()
+    }
+
+    fn with_cookie(uri: &str, cookie: &str) -> axum::http::request::Builder {
+        Request::builder().uri(uri).header(header::COOKIE, cookie)
+    }
+
     #[tokio::test]
-    async fn basic_auth() {
-        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
-        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
-        let (status, _) = get(&public, "/", None).await;
+    async fn web_password_guards_everything() {
+        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw"), ("AGENT_API", "true")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        // Pages get the login page, without the browser's basic-auth popup.
+        let (status, headers, body) = call(&public, Request::builder().uri("/"), "").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            get(&public, "/", Some("root:wrong")).await.0,
-            StatusCode::UNAUTHORIZED
+        assert!(
+            body.contains("DeskDuet") && body.contains("password"),
+            "{body}"
         );
-        assert_eq!(get(&public, "/", Some("root:pw")).await.0, StatusCode::OK);
-        assert_eq!(
-            get(&public, "/websockify", None).await.0,
-            StatusCode::UNAUTHORIZED
-        );
+        assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
+        for path in ["/api/state", "/websockify", "/api/clipboard"] {
+            let (status, headers, body) = call(&public, Request::builder().uri(path), "").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+            assert!(body.is_empty(), "{path}");
+            assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
+        }
+        for (path, ty) in [
+            ("/api/mcp", "application/json"),
+            ("/api/upload?name=x", "application/octet-stream"),
+        ] {
+            let req = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::CONTENT_TYPE, ty);
+            assert_eq!(
+                call(&public, req, "{}").await.0,
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        // The password itself: bearer, or basic with any user name.
+        let bearer = Request::builder()
+            .uri("/api/state?id=-1")
+            .header(header::AUTHORIZATION, "Bearer pw");
+        let (status, headers, _) = call(&public, bearer, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+        assert_eq!(get(&public, "/", Some("anyone:pw")).await.0, StatusCode::OK);
         let internal = app(state, None);
         assert_eq!(
             get(&internal, "/api/health", None).await,
             (StatusCode::OK, "success".into())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wrong_password_in_a_header() {
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        let t = tokio::time::Instant::now();
+        assert_eq!(
+            get(&public, "/api/state", Some("root:no")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(t.elapsed() >= auth::FAILURE_DELAY);
+    }
+
+    #[tokio::test]
+    async fn login_sets_a_session_cookie() {
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw"), ("RELATIVE_URL_ROOT", "desk")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        let (req, body) = login("pw");
+        let req = req
+            .uri("/desk/api/login")
+            .header("x-forwarded-proto", "https");
+        let (status, headers, _) = call(&public, req, &body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let c = headers[header::SET_COOKIE].to_str().unwrap();
+        for part in [
+            "deskduet_session=",
+            "Path=/desk/",
+            "Max-Age=604800",
+            "HttpOnly",
+            "SameSite=Strict",
+            "Secure",
+        ] {
+            assert!(c.contains(part), "{c}");
+        }
+        let cookie = c.split(';').next().unwrap();
+        let (status, _, _) = call(&public, with_cookie("/desk/api/state?id=-1", cookie), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, body) = call(&public, with_cookie("/desk/", cookie), "").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, "<html>client</html>")
+        );
+        // Plain HTTP: no Secure.
+        let (req, body) = login("pw");
+        let (_, headers, _) = call(&public, req, &body).await;
+        assert!(
+            !headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Secure")
+        );
+        // An unknown token is no session.
+        let (status, _, _) = call(
+            &public,
+            with_cookie("/api/state", "deskduet_session=forged"),
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_refusals() {
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        let (req, body) = login("wrong");
+        let (status, headers, _) = call(&public, req, &body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+        let (_, body) = login("pw");
+        let plain = Request::builder()
+            .method("POST")
+            .uri("/api/login")
+            .header(header::CONTENT_TYPE, "text/plain");
+        assert_eq!(
+            call(&public, plain, &body).await.0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let (req, body) = login("pw");
+        let req = req.header("sec-fetch-site", "cross-site");
+        assert_eq!(call(&public, req, &body).await.0, StatusCode::FORBIDDEN);
+        let (req, body) = login("pw");
+        let req = req.header("sec-fetch-site", "same-origin");
+        assert_eq!(call(&public, req, &body).await.0, StatusCode::NO_CONTENT);
+        // Without a web password there is nothing to log in to.
+        let (state, _, _d2) = setup(&[]);
+        let (req, body) = login("pw");
+        assert_eq!(
+            call(&app(state, None), req, &body).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn too_many_wrong_passwords() {
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        for _ in 0..auth::FAILURE_LIMIT {
+            let (req, body) = login("wrong");
+            assert_eq!(call(&public, req, &body).await.0, StatusCode::UNAUTHORIZED);
+        }
+        let (req, body) = login("pw");
+        assert_eq!(
+            call(&public, req, &body).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let bearer = Request::builder()
+            .uri("/api/state?id=-1")
+            .header(header::AUTHORIZATION, "Bearer pw");
+        assert_eq!(
+            call(&public, bearer, "").await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_ends_the_session_and_its_sockets() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw")]);
+        let public = app(state.clone(), web_auth(&state.cfg));
+        let cookie = session(&public, "pw").await;
+        let addr = serve(public.clone()).await;
+        let mut req = format!("ws://{addr}/api/clipboard")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut ws = tokio_tungstenite::client_async(req, tcp).await.unwrap().0;
+        assert_eq!(ws_next(&mut ws).await["initial"], true);
+
+        let out = Request::builder()
+            .method("POST")
+            .uri("/api/logout")
+            .header(header::COOKIE, &cookie);
+        let (status, headers, _) = call(&public, out, "").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(
+            headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        // The open socket closes and the cookie no longer works.
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    None | Some(Err(_)) => break,
+                    Some(Ok(m)) if m.is_close() => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "socket still open after log out");
+        let (status, _, _) = call(&public, with_cookie("/api/state", &cookie), "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Log out refuses cross-site requests.
+        let cookie = session(&public, "pw").await;
+        let out = Request::builder()
+            .method("POST")
+            .uri("/api/logout")
+            .header(header::COOKIE, &cookie)
+            .header("sec-fetch-site", "cross-site");
+        assert_eq!(call(&public, out, "").await.0, StatusCode::FORBIDDEN);
+    }
+
+    /// A VNC server with VNC authentication that, once in, sends `INIT`
+    /// after reading the client's one-byte ClientInit.
+    async fn fake_vnc(password: &'static str) -> (u16, tokio::task::JoinHandle<Option<u8>>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            s.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut v = [0u8; 12];
+            s.read_exact(&mut v).await.unwrap();
+            s.write_all(&[1, 2]).await.unwrap();
+            assert_eq!(s.read_u8().await.unwrap(), 2);
+            let challenge = *b"0123456789abcdef";
+            s.write_all(&challenge).await.unwrap();
+            let mut r = [0u8; 16];
+            s.read_exact(&mut r).await.unwrap();
+            if r != crate::rfb::vnc_response(password, &challenge) {
+                s.write_all(&[0, 0, 0, 1, 0, 0, 0, 2, b'n', b'o'])
+                    .await
+                    .unwrap();
+                return None;
+            }
+            s.write_all(&[0, 0, 0, 0]).await.unwrap();
+            let shared = s.read_u8().await.unwrap();
+            s.write_all(b"INIT").await.unwrap();
+            Some(shared)
+        });
+        (port, h)
+    }
+
+    async fn ws_bytes(ws: &mut Ws, n: usize) -> Vec<u8> {
+        use tokio_tungstenite::tungstenite::Message as M;
+        let mut out = Vec::new();
+        while out.len() < n {
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("bytes in time")
+                .unwrap()
+                .unwrap();
+            if let M::Binary(b) = m {
+                out.extend_from_slice(&b);
+            }
+        }
+        out
+    }
+
+    async fn ws_bin(ws: &mut Ws, b: &[u8]) {
+        ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+            b.to_vec().into(),
+        ))
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bridge_logs_in_to_the_vnc_server() {
+        let (port, server) = fake_vnc("secret").await;
+        let (state, _, _d) = setup(&[("VNC_PASSWORD", "secret")]);
+        let addr = serve(app_with_vnc(state, None, port)).await;
+        let mut ws = ws_connect(addr, "/websockify").await;
+        assert_eq!(ws_bytes(&mut ws, 12).await, b"RFB 003.008\n");
+        ws_bin(&mut ws, b"RFB 003.008\n").await;
+        // The browser is offered only None and never sees a challenge.
+        assert_eq!(ws_bytes(&mut ws, 2).await, [1, 1]);
+        ws_bin(&mut ws, &[1]).await;
+        assert_eq!(ws_bytes(&mut ws, 4).await, [0, 0, 0, 0]);
+        ws_bin(&mut ws, &[1]).await;
+        assert_eq!(ws_bytes(&mut ws, 4).await, b"INIT");
+        assert_eq!(server.await.unwrap(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn bridge_reports_a_failed_vnc_login() {
+        let (port, server) = fake_vnc("secret").await;
+        let (state, _, _d) = setup(&[("VNC_PASSWORD", "other")]);
+        let addr = serve(app_with_vnc(state, None, port)).await;
+        let mut ws = ws_connect(addr, "/websockify").await;
+        assert_eq!(ws_bytes(&mut ws, 12).await, b"RFB 003.008\n");
+        ws_bin(&mut ws, b"RFB 003.008\n").await;
+        let msg = ws_bytes(&mut ws, 5).await;
+        assert_eq!(msg[0], 0, "no security types");
+        let n = u32::from_be_bytes(msg[1..5].try_into().unwrap()) as usize;
+        assert_eq!(msg.len(), 5 + n);
+        let reason = String::from_utf8(msg[5..].to_vec()).unwrap();
+        assert!(reason.contains("VNC server"), "{reason}");
+        assert_eq!(server.await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -998,7 +1524,7 @@ mod tests {
         );
 
         let (state, _d4) = labwc_with_webrtc(&[("HTTP_PASSWORD", "pw")]);
-        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        let public = app(state.clone(), web_auth(&state.cfg));
         assert_eq!(
             status_with(&public, "/api/webrtc", &UPGRADE).await,
             StatusCode::UNAUTHORIZED
@@ -1046,23 +1572,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vnc_username_for_wayvnc() {
+    async fn web_password_flag() {
         async fn config(vars: &[(&str, &str)]) -> serde_json::Value {
             let (state, _fake, _d) = setup(vars);
             let (_, body) = get(&app(state, None), "/api/state?id=-1", None).await;
             serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]["config"].clone()
         }
-        let labwc = [("VNCD_DESKTOP", "labwc"), ("USER", "doro")];
-        let with_pw = [labwc[0], labwc[1], ("VNC_PASSWORD", "pw")];
-        // wayvnc's Apple Remote Desktop security asks for a user name.
-        assert_eq!(config(&with_pw).await["vncUsername"], "doro");
-        assert!(config(&labwc).await.get("vncUsername").is_none());
-        assert!(
-            config(&[("USER", "doro"), ("VNC_PASSWORD", "pw")])
-                .await
-                .get("vncUsername")
-                .is_none()
-        );
+        let labwc = [
+            ("VNCD_DESKTOP", "labwc"),
+            ("USER", "doro"),
+            ("VNC_PASSWORD", "pw"),
+        ];
+        let c = config(&labwc).await;
+        assert!(c.get("vncUsername").is_none());
+        assert_eq!(c["webPassword"], false);
+        assert_eq!(config(&[("WEB_PASSWORD", "x")]).await["webPassword"], true);
+        assert_eq!(config(&[("HTTP_PASSWORD", "x")]).await["webPassword"], true);
     }
 
     #[tokio::test]
@@ -1239,7 +1764,7 @@ mod tests {
     #[tokio::test]
     async fn clipboard_requires_auth() {
         let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
-        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        let public = app(state.clone(), web_auth(&state.cfg));
         assert_eq!(
             get(&public, "/api/clipboard", None).await.0,
             StatusCode::UNAUTHORIZED
@@ -1297,7 +1822,7 @@ mod tests {
         let (state, fake, dir) = setup(vars);
         let agent = Arc::new(FakeAgent::default());
         let state = AppState::with_agent(state.cfg.clone(), fake, agent.clone());
-        let auth = BasicAuth::from_config(&state.cfg);
+        let auth = web_auth(&state.cfg);
         (app(state, auth), agent, dir)
     }
 
@@ -1764,7 +2289,7 @@ mod tests {
     #[tokio::test]
     async fn upload_requires_auth() {
         let (state, home, _d) = upload_setup(&[("HTTP_PASSWORD", "pw")]);
-        let public = app(state.clone(), BasicAuth::from_config(&state.cfg));
+        let public = app(state.clone(), web_auth(&state.cfg));
         let (status, _) = post_upload(&public, "/api/upload?name=a.txt", &[OCTET], "x").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);

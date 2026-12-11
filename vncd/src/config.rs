@@ -26,7 +26,7 @@ pub const REVERSE_PROXY_DOCS: &str =
 
 /// Variables that carry secrets. They are removed from the environment of
 /// every child process.
-pub const SECRET_VARS: &[&str] = &["PASSWORD", "VNC_PASSWORD", "HTTP_PASSWORD"];
+pub const SECRET_VARS: &[&str] = &["PASSWORD", "VNC_PASSWORD", "WEB_PASSWORD", "HTTP_PASSWORD"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resolution {
@@ -119,7 +119,12 @@ pub struct Config {
     /// `SSL_PORT` was set. Built-in HTTPS was removed; it only triggers
     /// a startup warning.
     pub ssl_port_set: bool,
-    pub http_password: Option<String>,
+    /// `WEB_PASSWORD`, or its alias `HTTP_PASSWORD`: guards the web page,
+    /// the WebSockets and the API.
+    pub web_password: Option<String>,
+    /// Both `WEB_PASSWORD` and `HTTP_PASSWORD` were set; the latter is
+    /// ignored.
+    pub http_password_ignored: bool,
     /// URL prefix without leading or trailing slash.
     pub relative_url_root: Option<String>,
     pub desktop: Desktop,
@@ -192,7 +197,8 @@ impl Config {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
             ssl_port_set: get("SSL_PORT").is_some(),
-            http_password: get("HTTP_PASSWORD"),
+            web_password: get("WEB_PASSWORD").or_else(|| get("HTTP_PASSWORD")),
+            http_password_ignored: get("WEB_PASSWORD").is_some() && get("HTTP_PASSWORD").is_some(),
             relative_url_root,
             desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "xfce4".into()))?,
             frontend_dir: get("VNCD_FRONTEND_DIR")
@@ -246,6 +252,25 @@ impl Config {
                 _ => "the labwc flavor runs wayvnc",
             };
             format!("XVNC_ARGS is set, but {server} instead of Xvnc: XVNC_ARGS is ignored")
+        })
+    }
+
+    pub fn ignored_http_password_warning(&self) -> Option<String> {
+        self.http_password_ignored.then(|| {
+            "WEB_PASSWORD and HTTP_PASSWORD are both set: HTTP_PASSWORD is ignored".to_string()
+        })
+    }
+
+    /// Warning to log when nothing guards the web side.
+    pub fn open_web_warning(&self) -> Option<String> {
+        if self.web_password.is_some() {
+            return None;
+        }
+        Some(if self.agent_api {
+            "no WEB_PASSWORD is set and AGENT_API is on: anyone who reaches the web port can control the desktop through the agent API without a password. Set WEB_PASSWORD"
+                .to_string()
+        } else {
+            "no WEB_PASSWORD is set: the web page and API need no password".to_string()
         })
     }
 
@@ -445,6 +470,45 @@ mod tests {
         assert!(cfg(&[("SSL_PORT", "https")]).unwrap().ssl_port_set);
         // Certificate paths alone do nothing.
         assert!(!cfg(&[("SSL_KEY", "/k")]).unwrap().ssl_port_set);
+    }
+
+    #[test]
+    fn web_password_and_alias() {
+        let c = cfg(&[("WEB_PASSWORD", "a")]).unwrap();
+        assert_eq!(c.web_password.as_deref(), Some("a"));
+        assert_eq!(c.ignored_http_password_warning(), None);
+        let c = cfg(&[("HTTP_PASSWORD", "b")]).unwrap();
+        assert_eq!(c.web_password.as_deref(), Some("b"));
+        assert_eq!(c.ignored_http_password_warning(), None);
+        let c = cfg(&[("WEB_PASSWORD", "a"), ("HTTP_PASSWORD", "b")]).unwrap();
+        assert_eq!(c.web_password.as_deref(), Some("a"));
+        assert!(
+            c.ignored_http_password_warning()
+                .unwrap()
+                .contains("HTTP_PASSWORD")
+        );
+        let c = cfg(&[("WEB_PASSWORD", ""), ("HTTP_PASSWORD", "b")]).unwrap();
+        assert_eq!(c.web_password.as_deref(), Some("b"));
+        assert_eq!(c.ignored_http_password_warning(), None);
+        assert_eq!(cfg(&[]).unwrap().web_password, None);
+    }
+
+    #[test]
+    fn open_web_warning() {
+        assert_eq!(
+            cfg(&[("WEB_PASSWORD", "a")]).unwrap().open_web_warning(),
+            None
+        );
+        let w = cfg(&[]).unwrap().open_web_warning().unwrap();
+        assert!(w.contains("no password"), "{w}");
+        let w = cfg(&[("AGENT_API", "true")])
+            .unwrap()
+            .open_web_warning()
+            .unwrap();
+        assert!(
+            w.contains("WEB_PASSWORD") && w.contains("control the desktop"),
+            "{w}"
+        );
     }
 
     #[test]

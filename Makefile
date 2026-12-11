@@ -2,12 +2,10 @@
 
 REPO       ?= ghcr.io/fcwu/docker-ubuntu-vnc-desktop
 TAG        ?= latest
-# ubuntu:24.04, ubuntu:26.04, debian:13
-BASE_IMAGE ?= ubuntu:24.04
+# ubuntu:26.04, ubuntu:24.04, debian:13
+BASE_IMAGE ?= ubuntu:26.04
 # xfce4, gnome or labwc (labwc only on ubuntu:26.04)
 FLAVOR     ?= xfce4
-# true installs ffmpeg for video mode
-VIDEO      ?= false
 PLATFORMS  ?= linux/amd64,linux/arm64
 NAME       ?= ubuntu-desktop-test
 
@@ -18,12 +16,12 @@ CARGO = docker run --rm -v $(CURDIR)/vncd:/src -v vncd-cargo:/usr/local/cargo/re
 # Build the image for the local platform
 build:
 	docker build --build-arg BASE_IMAGE=$(BASE_IMAGE) --build-arg FLAVOR=$(FLAVOR) \
-		--build-arg VIDEO=$(VIDEO) -t $(REPO):$(TAG) .
+		-t $(REPO):$(TAG) .
 
 # Build and push a multi-arch image
 buildx:
 	docker buildx build --platform $(PLATFORMS) --build-arg BASE_IMAGE=$(BASE_IMAGE) \
-		--build-arg FLAVOR=$(FLAVOR) --build-arg VIDEO=$(VIDEO) -t $(REPO):$(TAG) --push .
+		--build-arg FLAVOR=$(FLAVOR) -t $(REPO):$(TAG) --push .
 
 # Test run the container; the local dir is mounted under /src read-only
 run:
@@ -31,7 +29,6 @@ run:
 		-p 6080:80 \
 		-v $(CURDIR):/src:ro \
 		-e USER=doro -e PASSWORD=mypassword \
-		-e ALSADEV=hw:2,0 \
 		-e RELATIVE_URL_ROOT=approot \
 		--shm-size 1g \
 		--name $(NAME) \

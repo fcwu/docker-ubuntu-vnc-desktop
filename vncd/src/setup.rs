@@ -16,7 +16,7 @@ use tracing::{info, warn};
 use crate::config::{Config, Desktop, VNC_PORT};
 use crate::programs::VNC_PASSWORD_FILE;
 
-const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", ".asoundrc", "Desktop"];
+const SKELETON: &[&str] = &[".config", ".gtkrc-2.0", "Desktop"];
 
 /// Prepare users and files. Returns the VNC password file when one was
 /// written.
@@ -27,12 +27,6 @@ pub fn run(cfg: &Config) -> Result<Option<PathBuf>> {
     let (uid, gid) = ids(&cfg.user)?;
     prepare_home(cfg, uid, gid)?;
     prepare_runtime_dir(cfg, uid, gid)?;
-    if !cfg.is_root()
-        && Path::new("/dev/snd").exists()
-        && let Err(e) = chgrp_recursive(Path::new("/dev/snd"), "adm")
-    {
-        warn!("cannot hand /dev/snd to group adm: {e:#}");
-    }
     match cfg.desktop {
         Desktop::Labwc => {
             let _ = fs::remove_file(VNC_PASSWORD_FILE);
@@ -213,10 +207,6 @@ fn chown_recursive(path: &Path, uid: Uid, gid: Gid) -> Result<()> {
             .arg(path),
         None,
     )
-}
-
-fn chgrp_recursive(path: &Path, group: &str) -> Result<()> {
-    run_cmd(Command::new("chgrp").arg("-R").arg(group).arg(path), None)
 }
 
 #[cfg(test)]

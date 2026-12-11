@@ -4,8 +4,7 @@
 // to the browser window unless RESOLUTION is fixed, keeps the noVNC iframe
 // connected, resizes again when the browser window changes size (unless
 // the "Resize desktop with window" setting is off) or the noVNC "Fit
-// desktop to window" button asks, and optionally plays the FLV stream in
-// video mode.
+// desktop to window" button asks.
 (function () {
   'use strict';
 
@@ -18,16 +17,10 @@
 
   const MAX_ERRORS = 10;
   const vncFrame = document.getElementById('vncFrame');
-  const videoFrame = document.getElementById('videoFrame');
   const message = document.getElementById('message');
-
-  const query = new URLSearchParams(location.search);
-  const hashQuery = new URLSearchParams((location.hash.split('?')[1] || ''));
-  let videoMode = query.has('video') || hashQuery.has('video');
 
   // stopped -> connecting -> connected -> disconnected
   let vncState = 'stopped';
-  let videoState = 'stopped';
   let stateID = -1;
   let errorCount = 0;
   let timer = null;
@@ -45,11 +38,6 @@
   // Shared with vncd-hook.js, which has the same origin: "0" turns
   // automatic resize off; any other value or none leaves it on.
   const AUTO_RESIZE_KEY = 'vncd.autoResize';
-
-  if (videoMode) {
-    videoFrame.style.display = '';
-    vncFrame.classList.add('hidden-vnc');
-  }
 
   function showError(text) {
     message.textContent = text;
@@ -135,11 +123,6 @@
         showError(reset.errorMessage || 'Resize failed');
       } else {
         showError('');
-        // The stream captured the old screen.
-        if (videoMode) {
-          videoState = 'stopped';
-          reconnect(false);
-        }
       }
     } catch (e) {
       showError('Resize failed: ' + e.message);
@@ -180,16 +163,6 @@
       });
       vncFrame.src = 'static/novnc/vnc.html?' + params.toString();
     }
-    if (videoMode) {
-      if (force || videoState === 'stopped') {
-        const { w, h } = frameSize();
-        videoFrame.src = 'static/video.html?' + new URLSearchParams({ width: w, height: h }).toString();
-        videoState = 'connecting';
-      }
-    } else if (videoState !== 'stopped') {
-      videoFrame.src = 'about:blank';
-      videoState = 'stopped';
-    }
   }
 
   function schedule(ms) {
@@ -215,14 +188,6 @@
       fixedResolution = !!body.data.config.fixedResolution;
       tellFrame();
 
-      // Images built without ffmpeg have no stream: fall back to VNC.
-      if (videoMode && body.data.config.videoAvailable === false) {
-        console.warn('video mode needs an image built with --build-arg VIDEO=true; showing VNC');
-        videoMode = false;
-        videoFrame.style.display = 'none';
-        vncFrame.classList.remove('hidden-vnc');
-      }
-
       // Adaptive resolution: fit the X screen to the window once, until
       // /resize resets the counter. The resize is live, so a connected
       // noVNC follows it without a reload.
@@ -235,11 +200,6 @@
           showError(reset.errorMessage || 'Resize failed');
         } else {
           showError('');
-          // The stream captured the old screen.
-          if (videoMode && videoState !== 'stopped') {
-            videoState = 'stopped';
-            reconnect(false);
-          }
         }
       }
 
@@ -272,10 +232,6 @@
     if (data.from === 'novnc' && data.autoResize === true && fromFrame) {
       scheduleAutoResize(0);
     }
-    if (data.from === 'flvjs' && data.type === 'event') {
-      if (data.eventName === 'onSourceOpen') videoState = 'running';
-      else if (data.eventName === 'onSourceClose') videoState = 'stopped';
-    }
   });
 
   window.addEventListener('resize', () => scheduleAutoResize());
@@ -286,7 +242,6 @@
   // Exposed for debugging and automated checks.
   window.vncdClient = {
     get vncState() { return vncState; },
-    get videoState() { return videoState; },
     get stateID() { return stateID; },
   };
 

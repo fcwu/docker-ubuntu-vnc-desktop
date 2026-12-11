@@ -25,12 +25,11 @@ With a local toolchain: `cd vncd && cargo test`.
 
 | Build argument | Default | Values |
 |---|---|---|
-| `BASE_IMAGE` | `ubuntu:24.04` | `ubuntu:24.04`, `ubuntu:26.04`, `debian:13` |
-| `FLAVOR` | `xfce4` | `xfce4`, `gnome` (not on `ubuntu:26.04`) |
-| `VIDEO` | `false` | `true` installs ffmpeg for video mode |
+| `BASE_IMAGE` | `ubuntu:26.04` | `ubuntu:26.04`, `ubuntu:24.04`, `debian:13` |
+| `FLAVOR` | `xfce4` | `xfce4`, `gnome` (Wayland on `ubuntu:26.04`), `labwc` (`ubuntu:26.04` only) |
 
 ```
-make build BASE_IMAGE=debian:13 FLAVOR=xfce4 VIDEO=true
+make build BASE_IMAGE=debian:13 FLAVOR=xfce4
 make run
 make shell
 ```
@@ -71,6 +70,6 @@ git tag -a 5.0.0 -m 5.0.0
 git push origin 5.0.0
 ```
 
-The tag run publishes `<version>-<base>-<flavor>[-video]` for every image, then `<version>` and `latest` for `ubuntu-24.04-xfce4` last, so the GHCR package page lists them first. A leading `v` in the tag (`v4.1.0`) is dropped from the image tags.
+The tag run publishes `<version>-<base>-<flavor>` for every image, then `<version>` and `latest` for `ubuntu-26.04-xfce4` last, so the GHCR package page lists them first. A leading `v` in the tag (`v4.1.0`) is dropped from the image tags.
 
 On the 1st of every month CI releases the next patch version from `main` (for example 5.0.0 → 5.0.1), so the images get the security updates of their base images. It publishes the images first, then creates the tag `v<version>` and its GitHub release. To run it now, start the `ci` workflow on `main` from the Actions tab or with `gh workflow run ci.yml --ref main`.

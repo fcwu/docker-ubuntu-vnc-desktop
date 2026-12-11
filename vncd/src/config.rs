@@ -122,12 +122,11 @@ pub struct Config {
     pub http_password: Option<String>,
     /// URL prefix without leading or trailing slash.
     pub relative_url_root: Option<String>,
-    pub alsadev: Option<String>,
     pub desktop: Desktop,
     pub frontend_dir: PathBuf,
     pub extra_program_dir: PathBuf,
-    /// ffmpeg found on `PATH`. Video mode is available only when set; the
-    /// default image does not install ffmpeg (build arg `VIDEO=true` does).
+    /// ffmpeg found on `PATH`, which WebRTC needs; only the Wayland
+    /// images install it.
     pub ffmpeg: Option<PathBuf>,
     /// `AGENT_API`: serve screenshots, input injection, the window list
     /// and the MCP endpoint.
@@ -195,7 +194,6 @@ impl Config {
             ssl_port_set: get("SSL_PORT").is_some(),
             http_password: get("HTTP_PASSWORD"),
             relative_url_root,
-            alsadev: get("ALSADEV"),
             desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "xfce4".into()))?,
             frontend_dir: get("VNCD_FRONTEND_DIR")
                 .map(PathBuf::from)
@@ -258,17 +256,6 @@ impl Config {
     pub fn runtime_dir(&self) -> PathBuf {
         PathBuf::from(format!("/tmp/runtime-{}", self.user))
     }
-
-    /// ALSA capture device of the snd-aloop loopback paired with `ALSADEV`.
-    /// Playback on `hw:N,0` is captured on `hw:N,1`.
-    pub fn alsa_capture_device(&self) -> String {
-        if let Some(dev) = &self.alsadev
-            && let Some(card) = dev.strip_prefix("hw:").and_then(|r| r.split(',').next())
-        {
-            return format!("hw:{card},1");
-        }
-        "hw:2,1".into()
-    }
 }
 
 fn is_valid_username(s: &str) -> bool {
@@ -330,7 +317,6 @@ mod tests {
         assert_eq!(c.desktop, Desktop::Xfce4);
         assert!(c.xvnc_args.is_empty());
         assert_eq!(c.removed_x11vnc_warning(), None);
-        assert_eq!(c.alsa_capture_device(), "hw:2,1");
         assert!(!c.agent_api);
     }
 
@@ -409,7 +395,6 @@ mod tests {
             ("XVNC_ARGS", "-ZlibLevel 1 -CompareFB 0"),
             ("RESOLUTION", "1920x1080"),
             ("RELATIVE_URL_ROOT", "/approot/"),
-            ("ALSADEV", "hw:3,0"),
             ("VNCD_DESKTOP", "xfce4"),
         ])
         .unwrap();
@@ -424,7 +409,6 @@ mod tests {
             })
         );
         assert_eq!(c.relative_url_root.as_deref(), Some("approot"));
-        assert_eq!(c.alsa_capture_device(), "hw:3,1");
         assert_eq!(c.desktop, Desktop::Xfce4);
     }
 

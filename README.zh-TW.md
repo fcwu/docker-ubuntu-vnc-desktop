@@ -1,10 +1,14 @@
-# docker-ubuntu-vnc-desktop
+# DeskDuet
 
 [English](README.md) | 繁體中文
 
-[![ci](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml)
+[![ci](https://github.com/fcwu/deskduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/deskduet/actions/workflows/ci.yml)
 
-docker-ubuntu-vnc-desktop 是一個 Docker image，在瀏覽器裡顯示 Ubuntu 或 Debian 桌面：Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
+*A desktop for humans and AI, in harmony.*
+
+DeskDuet 是一個 Docker image，提供 Ubuntu 或 Debian 桌面：人在瀏覽器裡操作，AI agent 同時透過 HTTP API 或 MCP 操作同一個桌面，agent 要先設 `AGENT_API=true`。桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
+
+DeskDuet 到 6.x 為止叫 `docker-ubuntu-vnc-desktop`。那些 image 留在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，不再更新；請改用 `ghcr.io/fcwu/deskduet`。
 
 容器的 entrypoint 是一支 Rust 程式 `vncd`。它啟動 VNC server 和桌面並維持運作，同時提供瀏覽器用戶端、VNC WebSocket 橋接和一組小型 HTTP API。細節見 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -23,7 +27,7 @@ docker-ubuntu-vnc-desktop 是一個 Docker image，在瀏覽器裡顯示 Ubuntu 
 啟動容器，開 `6080` port：
 
 ```shell
-docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 瀏覽 http://127.0.0.1:6080/
@@ -37,7 +41,7 @@ docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-deskto
 
 ### Image tag
 
-Image 發佈在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，支援 `linux/amd64` 和 `linux/arm64`。每個 release 發佈 `<version>-<base>-<flavor>` 格式的 tag；`<version>` 和 `latest` 指向最新 release 的 `<version>-ubuntu-26.04-xfce4`。
+Image 發佈在 `ghcr.io/fcwu/deskduet`，支援 `linux/amd64` 和 `linux/arm64`。每個 release 發佈 `<version>-<base>-<flavor>` 格式的 tag；`<version>` 和 `latest` 指向最新 release 的 `<version>-ubuntu-26.04-xfce4`。
 
 | Base | Tag |
 |------|-----|
@@ -45,7 +49,7 @@ Image 發佈在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，支援 `linux/amd64` 
 | Ubuntu 24.04 | `<version>-ubuntu-24.04-xfce4`、`<version>-ubuntu-24.04-gnome` |
 | Debian 13 | `<version>-debian-13-xfce4`、`<version>-debian-13-gnome` |
 
-除了 `latest`，每個 tag 都以 release 版本開頭，例如 `5.1.0-ubuntu-26.04-xfce4`。要自己 build，見 [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run)。
+除了 `latest`，每個 tag 都以 release 版本開頭，例如 `7.0.0-ubuntu-26.04-xfce4`。要自己 build，見 [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run)。
 
 依需求挑 flavor：
 
@@ -80,7 +84,7 @@ Image 發佈在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，支援 `linux/amd64` 
 docker run -p 6080:80 -p 5900:5900 \
   -e USER=doro -e PASSWORD=secret \
   -e VNC_PASSWORD=vncpass -e RESOLUTION=1920x1080 \
-  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 | 變數 | 預設 | 說明 |
@@ -106,7 +110,7 @@ docker run -p 6080:80 -p 5900:5900 \
 `labwc` 和 Ubuntu 26.04 的 `gnome` 透過 WebRTC 把桌面以 H.264 影像加 Opus 聲音送到瀏覽器，host 不需要音效裝置或 kernel module。鍵盤滑鼠仍走 VNC。除了網頁 port 也要開 WebRTC 的 UDP port，打開頁面後按工具列的喇叭按鈕開聲音：
 
 ```shell
-docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc
+docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/deskduet:<version>-ubuntu-26.04-labwc
 ```
 
 `labwc` 是輕量的選擇：[labwc](https://labwc.github.io) compositor 加 waybar 面板、foot 終端機和 Chromium，閒置約 80 MiB。26.04 的 `gnome` 是完整的 Ubuntu Desktop（GNOME Shell 50），因為 GNOME Shell 用軟體繪圖，閒置約 950 MiB。
@@ -170,7 +174,7 @@ server {
 要在 `https://example.com/desk/` 這種子路徑下提供桌面，把 `RELATIVE_URL_ROOT` 設成不含前後斜線的路徑，proxy 原封不動轉送 `/desk/`，不要拿掉前綴：
 
 ```shell
-docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/deskduet
 ```
 
 之後 `http://127.0.0.1:6080/desk/` 和根路徑都能開桌面。
@@ -186,7 +190,7 @@ user=doro
 ```
 
 ```shell
-docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/clock.conf ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/clock.conf ghcr.io/fcwu/deskduet
 ```
 
 只想在桌面啟動時跑一次的指令，放一個 `.desktop` 檔到桌面使用者的 `~/.config/autostart`。
@@ -197,7 +201,7 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 
 ```shell
 docker run -p 6080:80 -e AGENT_API=true -e HTTP_PASSWORD=secret \
-  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 加到 Claude Code 當 MCP server（沒設 `USER` 時使用者是 `root`）：
@@ -233,8 +237,8 @@ curl -u root:secret http://localhost:6080/api/windows
 
 ## 疑難排解
 
-1. Chromium crash：給容器更多共享記憶體，`-v /dev/shm:/dev/shm` 或 `--shm-size 2g`，見 https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/112
-2. `docker pull` 回 `manifest unknown`：tag 前面加 release 版本，例如 `5.1.0-ubuntu-26.04-xfce4`。
+1. Chromium crash：給容器更多共享記憶體，`-v /dev/shm:/dev/shm` 或 `--shm-size 2g`，見 https://github.com/fcwu/deskduet/issues/112
+2. `docker pull` 回 `manifest unknown`：tag 前面加 release 版本，例如 `7.0.0-ubuntu-26.04-xfce4`。
 3. 登入時自動執行程式：放 `.desktop` 檔到桌面使用者的 `~/.config/autostart`，或用 [額外程式](#額外程式)。
 
 ## 授權

@@ -1,4 +1,4 @@
-// Gives vncd, the init of docker-ubuntu-vnc-desktop, what Mutter's D-Bus API
+// Gives vncd, the init of DeskDuet, what Mutter's D-Bus API
 // lacks: typing text outside the keyboard layout, and the window list, which
 // org.gnome.Shell.Introspect keeps to the portal backends. It also hides the
 // screen sharing indicator: vncd's own screen cast is always on, and the

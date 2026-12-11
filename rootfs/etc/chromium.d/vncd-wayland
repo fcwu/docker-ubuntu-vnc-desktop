@@ -1,5 +1,5 @@
 # In the labwc flavor Chromium runs as a native Wayland client. labwc sets
-# WAYLAND_DISPLAY for the programs it starts. Installed by docker-ubuntu-vnc-desktop.
+# WAYLAND_DISPLAY for the programs it starts. Installed by DeskDuet.
 if [ -n "$WAYLAND_DISPLAY" ]; then
   export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland"
 fi

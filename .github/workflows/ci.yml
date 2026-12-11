@@ -23,7 +23,7 @@ on:
 
 # Shown on the GHCR package page, which reads them from the multi-arch index.
 env:
-  DESCRIPTION: Ubuntu and Debian desktop (Xfce, GNOME or labwc on Wayland) in the browser through noVNC
+  DESCRIPTION: DeskDuet, a desktop for humans and AI agents. Ubuntu and Debian desktop (Xfce, GNOME or labwc on Wayland) in the browser through noVNC
   SOURCE: https://github.com/${{ github.repository }}
 
 jobs:
@@ -85,7 +85,7 @@ jobs:
           - { base: "ubuntu:26.04", flavor: labwc, platform: linux/amd64 }
           - { base: "ubuntu:26.04", flavor: labwc, platform: linux/arm64 }
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/deskduet
       RELEASE: ${{ needs.release.outputs.release }}
       PUBLISH: ${{ needs.release.outputs.publish }}
     permissions:
@@ -121,7 +121,7 @@ jobs:
               sleep 2
             done
             curl -fs http://127.0.0.1:6080/api/health
-            curl -fs http://127.0.0.1:6080/ | grep -q novnc2
+            curl -fs http://127.0.0.1:6080/ | grep -q DeskDuet
             curl -fs http://127.0.0.1:6080/static/novnc/vnc.html | grep -q vncd-hook
             docker exec desktop /usr/local/bin/vncd healthcheck
             docker exec desktop chromium --version
@@ -227,7 +227,7 @@ jobs:
         include:
           - { base: "ubuntu:26.04", flavor: labwc }
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/deskduet
     permissions:
       packages: write
     steps:
@@ -255,7 +255,7 @@ jobs:
     if: needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/deskduet
     permissions:
       packages: write
     steps:

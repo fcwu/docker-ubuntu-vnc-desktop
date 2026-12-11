@@ -1,8 +1,6 @@
 //! HTTP gateway: web client, API, VNC WebSocket bridge and FLV stream.
 
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -28,9 +26,8 @@ use tracing::{info, warn};
 
 use crate::agent::{self, Bounds, InputRequest};
 use crate::clipboard::{self, ClipboardHub, Origin};
-use crate::config::{Config, DISPLAY, Resolution, VNC_PORT};
+use crate::config::{Config, Resolution, VNC_PORT};
 use crate::mcp;
-use crate::procs;
 use crate::state::{AppState, ResetOutcome};
 use crate::upload;
 
@@ -151,7 +148,6 @@ pub fn app(
         .route("/api/state", get(api_state))
         .route("/api/health", get(api_health))
         .route("/api/reset", get(api_reset))
-        .route("/api/live.flv", get(live_flv))
         .route("/resize", get(resize))
         .route("/websockify", get(websockify))
         .route("/api/clipboard", get(clipboard_ws))
@@ -720,160 +716,6 @@ async fn bridge(ws: WebSocket, state: Arc<AppState>) {
     }
 }
 
-/// ffmpeg arguments for the FLV stream. `audio` is the ALSA capture device.
-pub fn ffmpeg_args(res: Resolution, audio: Option<&str>) -> Vec<String> {
-    const FPS: &str = "20";
-    let w = res.width - res.width % 2;
-    let h = res.height - res.height % 2;
-    let pixels = u64::from(w) * u64::from(h);
-    // Bitrate factor from the original implementation (720p ≈ 3.5 Mbit/s).
-    let maxrate = pixels / 265;
-    let mut a: Vec<String> = Vec::new();
-    let mut push = |v: &[&str]| a.extend(v.iter().map(|s| s.to_string()));
-    push(&["-hide_banner", "-loglevel", "error"]);
-    if let Some(dev) = audio {
-        push(&["-f", "alsa", "-i", dev]);
-    }
-    push(&[
-        "-video_size",
-        &format!("{w}x{h}"),
-        "-framerate",
-        FPS,
-        "-f",
-        "x11grab",
-        "-draw_mouse",
-        "1",
-        "-i",
-        DISPLAY,
-    ]);
-    push(&[
-        "-r",
-        FPS,
-        "-g",
-        FPS,
-        "-flags:v",
-        "+global_header",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-    ]);
-    push(&["-pix_fmt", "yuv420p", "-bsf:v", "dump_extra=freq=keyframe"]);
-    push(&[
-        "-maxrate",
-        &format!("{maxrate}k"),
-        "-bufsize",
-        &format!("{}k", maxrate / 3),
-    ]);
-    if audio.is_some() {
-        push(&["-ar", "44100", "-c:a", "libmp3lame"]);
-    }
-    push(&["-tune", "zerolatency", "-f", "flv", "pipe:1"]);
-    a
-}
-
-const FLV_STALL_SECS: u64 = 10;
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-struct KillOnDrop(nix::unistd::Pid);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        info!("live.flv: stopping ffmpeg pid {}", self.0);
-        procs::signal_group(self.0, nix::sys::signal::Signal::SIGKILL);
-    }
-}
-
-async fn live_flv(State(ctx): State<Ctx>) -> Response {
-    if ctx.state.cfg.desktop.is_wayland() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": 503,
-                "errorMessage": "this desktop streams over WebRTC, not /api/live.flv"
-            })),
-        )
-            .into_response();
-    }
-    let Some(ffmpeg) = ctx.state.cfg.ffmpeg.clone() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": 503,
-                "errorMessage": "video mode needs ffmpeg; build the image with --build-arg VIDEO=true"
-            })),
-        )
-            .into_response();
-    };
-    let audio = std::path::Path::new("/dev/snd")
-        .exists()
-        .then(|| ctx.state.cfg.alsa_capture_device());
-    let args = ffmpeg_args(ctx.state.resolution(), audio.as_deref());
-    info!("live.flv: ffmpeg {}", args.join(" "));
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args(&args)
-        .env("DISPLAY", DISPLAY)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped());
-    let mut sp = match procs::spawn(&mut cmd, None) {
-        Ok(sp) => sp,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "code": 500, "errorMessage": e.to_string() })),
-            )
-                .into_response();
-        }
-    };
-    let guard = KillOnDrop(sp.pid);
-    // A client that stops reading without closing the socket (seen with
-    // Chrome after leaving the page) only stalls the stream, so the drop
-    // guard never runs. Stop ffmpeg when nobody pulled data for a while.
-    let last_read = Arc::new(AtomicU64::new(now_secs()));
-    tokio::spawn({
-        let last_read = last_read.clone();
-        let pid = sp.pid;
-        let mut exit = sp.exit;
-        async move {
-            loop {
-                tokio::select! {
-                    _ = &mut exit => return,
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                        if now_secs().saturating_sub(last_read.load(Ordering::Relaxed)) > FLV_STALL_SECS {
-                            warn!("live.flv: client stopped reading, stopping ffmpeg pid {pid}");
-                            procs::signal_group(pid, nix::sys::signal::Signal::SIGKILL);
-                        }
-                    }
-                }
-            }
-        }
-    });
-    let stdout = sp.child.stdout.take().expect("stdout is piped");
-    let pipe = match tokio::net::unix::pipe::Receiver::from_owned_fd(stdout.into()) {
-        Ok(p) => p,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-    let stream = tokio_util::io::ReaderStream::new(pipe).map(move |chunk| {
-        let _keep = &guard;
-        last_read.store(now_secs(), Ordering::Relaxed);
-        chunk
-    });
-    (
-        [
-            (header::CONTENT_TYPE, "video/x-flv"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        Body::from_stream(stream),
-    )
-        .into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,35 +743,6 @@ mod tests {
         assert_eq!(rewrite_path("/approotx/a", Some("approot")), "/approotx/a");
         assert_eq!(rewrite_path("/x/api/health", None), "/api/health");
         assert_eq!(rewrite_path("/approot/resize", Some("approot")), "/resize");
-    }
-
-    #[test]
-    fn ffmpeg_arguments() {
-        let a = ffmpeg_args(
-            Resolution {
-                width: 1281,
-                height: 721,
-            },
-            None,
-        );
-        let s = a.join(" ");
-        assert!(s.contains("-video_size 1280x720"));
-        assert!(!s.contains("alsa"));
-        assert!(s.ends_with("-f flv pipe:1"));
-        let s = ffmpeg_args(
-            Resolution {
-                width: 1280,
-                height: 720,
-            },
-            Some("hw:2,1"),
-        )
-        .join(" ");
-        assert!(s.contains("-f alsa -i hw:2,1"));
-        assert!(s.contains("-c:a libmp3lame"));
-        assert!(
-            s.find("alsa").unwrap() < s.find("x11grab").unwrap(),
-            "audio input comes first"
-        );
     }
 
     #[derive(Default)]
@@ -1078,7 +891,6 @@ mod tests {
         assert_eq!(v["data"]["width"], 800);
         assert_eq!(v["data"]["config"]["fixedResolution"], true);
         assert_eq!(v["data"]["config"]["sizeChangedCount"], 0);
-        assert_eq!(v["data"]["config"]["videoAvailable"], true);
         let id = v["data"]["id"].as_i64().unwrap();
 
         let before = tokio::time::Instant::now();
@@ -1200,11 +1012,9 @@ mod tests {
         let (state, _d) = labwc_with_webrtc(&[("PATH", &path)]);
         let c = state.snapshot().config;
         assert!(c.webrtc_available);
-        assert!(!c.video_available, "?video is for the X11 flavors");
         let (x11, _f, _d2) = setup(&[("PATH", &path)]);
         let c = x11.snapshot().config;
         assert!(!c.webrtc_available);
-        assert!(c.video_available);
     }
 
     #[tokio::test]
@@ -1256,30 +1066,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn video_without_ffmpeg() {
-        let (state, _fake, _d) = setup(&[("PATH", "/nonexistent")]);
+    async fn no_video_stream() {
+        // Video and sound come from WebRTC in the Wayland flavors only.
+        let (state, _fake, _d) = setup(&[]);
         let svc = app(state, None);
         let (_, body) = get(&svc, "/api/state?id=-1&video=true", None).await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["data"]["config"]["videoAvailable"], false);
-        let (status, body) = get(&svc, "/api/live.flv", None).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body.contains("VIDEO=true"));
-    }
-
-    #[tokio::test]
-    async fn no_flv_video_on_labwc() {
-        let dir = tempfile::tempdir().unwrap();
-        let ffmpeg = dir.path().join("ffmpeg");
-        std::fs::write(&ffmpeg, "").unwrap();
-        std::fs::set_permissions(&ffmpeg, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        let path = dir.path().to_str().unwrap();
-        let (state, _fake, _d) = setup(&[("VNCD_DESKTOP", "labwc"), ("PATH", path)]);
-        assert!(state.cfg.ffmpeg.is_some());
-        let (status, body) = get(&app(state, None), "/api/live.flv", None).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body.contains("WebRTC"));
+        assert!(v["data"]["config"].get("videoAvailable").is_none());
+        assert_eq!(
+            get(&svc, "/api/live.flv", None).await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[tokio::test]

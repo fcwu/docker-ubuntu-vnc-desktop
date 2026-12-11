@@ -155,9 +155,6 @@ pub struct AppState {
 pub struct StateConfig {
     pub fixed_resolution: bool,
     pub size_changed_count: u32,
-    /// ffmpeg is installed in an X11 flavor, so `?video` can play
-    /// `/api/live.flv`.
-    pub video_available: bool,
     /// The Wayland desktops stream over WebRTC (`/api/webrtc`).
     pub webrtc_available: bool,
     /// The user name wayvnc asks for, in the labwc flavor with a password.
@@ -295,7 +292,6 @@ impl AppState {
             config: StateConfig {
                 fixed_resolution: self.cfg.resolution.is_some(),
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
-                video_available: self.cfg.ffmpeg.is_some() && !self.cfg.desktop.is_wayland(),
                 webrtc_available: self.webrtc().is_some(),
                 vnc_username: (self.cfg.desktop == crate::config::Desktop::Labwc
                     && self.cfg.vnc_password.is_some())

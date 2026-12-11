@@ -1,11 +1,10 @@
 name: ci
 
 # main and pull requests build and test the images. A release tag such as
-# 4.0.0 (or v4.0.0) also publishes them as
-# <release>-<distro>-<version>-<flavor>[-video], plus <release> and latest for
-# ubuntu-24.04-xfce4. The Wayland images (labwc, and gnome on ubuntu:26.04)
-# have no -video tag: they stream over WebRTC. Changes to docs, screenshots, specs and the license do
-# not touch the images, so they skip CI; tag pushes ignore path filters.
+# 4.0.0 (or v4.0.0) also publishes them as <release>-<distro>-<version>-<flavor>,
+# plus <release> and latest for ubuntu-26.04-xfce4. Changes to docs,
+# screenshots, specs and the license do not touch the images, so they skip
+# CI; tag pushes ignore path filters.
 #
 # On the 1st of every month, or when run by hand on main, CI releases the next
 # patch version (4.0.1 -> 4.0.2) from main, so the images pick up the security
@@ -69,12 +68,10 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  # Every base x flavor on both architectures, on native runners. Each X11
-  # job builds the default image and the VIDEO=true variant (which reuses the
-  # desktop layer), smoke-tests both, and on a release tag pushes them as
-  # per-architecture tags that the publish job merges. labwc builds on
-  # ubuntu:26.04 only; it and gnome on ubuntu:26.04 run on Wayland and have no
-  # video variant.
+  # Every base x flavor on both architectures, on native runners. Each job
+  # builds and smoke-tests one image and on a release tag pushes it as a
+  # per-architecture tag that the publish job merges. labwc builds on
+  # ubuntu:26.04 only; it and gnome on ubuntu:26.04 run on Wayland.
   image:
     needs: [release, vncd]
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
@@ -104,22 +101,17 @@ jobs:
           # per-architecture tags still have a name.
           echo "TAG=$RELEASE-${base/:/-}-${{ matrix.flavor }}" >> "$GITHUB_ENV"
           echo "ARCH=${platform#linux/}" >> "$GITHUB_ENV"
-          variants="false true"
           wayland=false
           flavor='${{ matrix.flavor }}'
           case "$base:$flavor" in
-            *:labwc|ubuntu:26.04:gnome) variants=false; wayland=true ;;
+            *:labwc|ubuntu:26.04:gnome) wayland=true ;;
           esac
-          echo "VARIANTS=$variants" >> "$GITHUB_ENV"
           echo "WAYLAND=$wayland" >> "$GITHUB_ENV"
       - name: build
         run: |
-          for video in $VARIANTS; do
-            suffix=""; [ "$video" = true ] && suffix="-video"
-            docker build --platform ${{ matrix.platform }} \
-              --build-arg BASE_IMAGE=${{ matrix.base }} --build-arg FLAVOR=${{ matrix.flavor }} \
-              --build-arg VIDEO="$video" -t "$IMAGE:$TAG$suffix-$ARCH" .
-          done
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg BASE_IMAGE=${{ matrix.base }} --build-arg FLAVOR=${{ matrix.flavor }} \
+            -t "$IMAGE:$TAG-$ARCH" .
       - name: smoke test
         run: |
           smoke() {
@@ -167,17 +159,16 @@ jobs:
               docker exec -e DISPLAY=:1 -e "$bus" desktop gnome-terminal -- sleep 30
               docker exec desktop pgrep -f gnome-terminal-server
             fi
-            if [ "$2" = true ]; then
-              curl -s -o /dev/null -D - --max-time 5 http://127.0.0.1:6080/api/live.flv | grep -qi 'content-type: video/x-flv'
-            else
-              test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/api/live.flv)" = 503
+            if docker exec desktop sh -c 'command -v ffmpeg'; then
+              echo "ffmpeg in an X11 image" >&2
+              exit 1
             fi
             docker stop -t 15 desktop
             test "$(docker inspect -f '{{.State.ExitCode}}' desktop)" = 0
             docker rm desktop
           }
           # Wayland: the compositor, its VNC server and PipeWire run, there is
-          # no Xvnc, the state reports WebRTC, and video mode is refused.
+          # no Xvnc, and the state reports WebRTC.
           smoke_wayland() {
             compositor=labwc; procs="labwc wayvnc waybar pipewire"
             if [ "${{ matrix.flavor }}" = gnome ]; then
@@ -204,18 +195,13 @@ jobs:
             state="$(curl -fs 'http://127.0.0.1:6080/api/state?id=-1')"
             echo "$state"
             echo "$state" | grep -q '"webrtcAvailable":true'
-            echo "$state" | grep -q '"videoAvailable":false'
-            test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:6080/api/live.flv)" = 503
             # The default user is root; its PulseAudio socket is PipeWire's.
             docker exec -e PULSE_SERVER=unix:/tmp/runtime-root/pulse/native desktop pactl info | grep -q 'Default Sink: vncd'
             docker stop -t 15 desktop
             test "$(docker inspect -f '{{.State.ExitCode}}' desktop)" = 0
             docker rm desktop
           }
-          smoke "$IMAGE:$TAG-$ARCH" false
-          if [ "$VARIANTS" != false ]; then
-            smoke "$IMAGE:$TAG-video-$ARCH" true
-          fi
+          smoke "$IMAGE:$TAG-$ARCH"
       - name: login
         if: env.PUBLISH == 'true'
         uses: docker/login-action@v4
@@ -227,12 +213,9 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           docker push "$IMAGE:$TAG-$ARCH"
-          if [ "$VARIANTS" != false ]; then
-            docker push "$IMAGE:$TAG-video-$ARCH"
-          fi
 
-  # Merge the per-architecture tags into the multi-arch tags
-  # <release>-<distro>-<version>-<flavor>[-video].
+  # Merge the per-architecture tags into the multi-arch tag
+  # <release>-<distro>-<version>-<flavor>.
   publish:
     needs: [release, image]
     if: needs.release.outputs.publish == 'true'
@@ -258,19 +241,12 @@ jobs:
         run: |
           base='${{ matrix.base }}'
           tag="${{ needs.release.outputs.release }}-${base/:/-}-${{ matrix.flavor }}"
-          tags="$tag $tag-video"
-          flavor='${{ matrix.flavor }}'
-          case "$base:$flavor" in
-            *:labwc|ubuntu:26.04:gnome) tags="$tag" ;;
-          esac
-          for t in $tags; do
-            docker buildx imagetools create -t "$IMAGE:$t" \
-              --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
-              --annotation "index:org.opencontainers.image.source=$SOURCE" \
-              "$IMAGE:$t-amd64" "$IMAGE:$t-arm64"
-          done
+          docker buildx imagetools create -t "$IMAGE:$tag" \
+            --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \
+            --annotation "index:org.opencontainers.image.source=$SOURCE" \
+            "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
 
-  # <release> and latest = ubuntu-24.04-xfce4, pushed after every other tag:
+  # <release> and latest = ubuntu-26.04-xfce4, pushed after every other tag:
   # the package page lists tags newest first and uses the newest in its
   # docker pull line. The created annotation gives the index its own digest,
   # so the page shows it as a new version.
@@ -292,7 +268,7 @@ jobs:
       - name: release and latest tags
         run: |
           release="${{ needs.release.outputs.release }}"
-          src="$release-ubuntu-24.04-xfce4"
+          src="$release-ubuntu-26.04-xfce4"
           docker buildx imagetools create -t "$IMAGE:$release" -t "$IMAGE:latest" \
             --annotation "index:org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --annotation "index:org.opencontainers.image.description=$DESCRIPTION" \

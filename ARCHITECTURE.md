@@ -13,7 +13,7 @@
 browser ──HTTP/WS──▶ vncd :80 / :6081   (plain HTTP; TLS ends at a reverse proxy in front)
                       ├─ static files  /usr/local/lib/web/frontend
                       ├─ /websockify   ──TCP──▶ Xvnc :5900 (X server :1 and VNC server)
-                      ├─ /api/*        state, health, reset, live.flv (ffmpeg x11grab), clipboard, type
+                      ├─ /api/*        state, health, reset, clipboard, type
                       └─ supervisor    Xvnc, desktop session, conf.d programs
 vncd 127.0.0.1:6079 ── /api/health without authentication, for HEALTHCHECK
 ```
@@ -78,8 +78,6 @@ The clipboard bypasses RFB: the channel predates Xvnc, when x11vnc dropped the t
 
 Typing with the browser's input method also bypasses RFB. The injected module moves noVNC's `Keyboard` from the canvas to a transparent text field, because a browser starts its input method only in an editable element. Keys outside a composition reach noVNC's handlers unchanged; composing keys (`isComposing` or `keyCode` 229) are left to the browser, which shows the composition in the field at the last pointer position. Committed text goes to `api/type`, and key events wait until it has been typed so the order holds. Unicode keysyms over RFB would not work: Xvnc binds each unknown keysym to a free keycode for good and fails once a few dozen are taken. The bridge is not installed on touch devices, where noVNC's own keyboard field takes the input.
 
-Video mode needs ffmpeg, which is installed only with the build argument `VIDEO=true`; `vncd` looks for `ffmpeg` on `PATH` at startup and reports it as `videoAvailable`. With `?video` the client also plays `api/live.flv` (H.264 + MP3 from ffmpeg) with flv.js over the invisible VNC canvas, so input still goes through VNC. ffmpeg is stopped when the client disconnects or stops reading.
-
 ## VNC server in the GNOME Wayland flavor
 
 `rfb/` implements RFB 3.3 to 3.8 with security None or VNC authentication (`VNC_PASSWORD`, of which only the first 8 characters count) and the Raw and ZRLE encodings. Mutter's screen cast has no damage information, so for an incremental update `vncd` compares the new frame with the last one it sent to that client in 64x64 tiles and sends the tiles that differ, merged into rows. Every client gets its own ZRLE stream and pixel format; frames are shared. Keys go to Mutter as keysyms, pointer buttons as Linux button codes and wheel buttons 4 to 7 as discrete scroll steps. Clipboard text goes through the clipboard hub, as Latin-1 cut text or, with the Extended Clipboard extension, UTF-8.
@@ -104,11 +102,10 @@ The injected module also handles files dropped onto the VNC view: drag events go
 
 | Path | Response |
 |------|----------|
-| `api/state?id=N&video=bool` | `{"code":200,"data":{"id","width","height","config":{"fixedResolution","sizeChangedCount","videoAvailable","webrtcAvailable","vncUsername"}}}`, waits up to 30 s when `id` is current; `vncUsername` only in `labwc` with `VNC_PASSWORD` |
+| `api/state?id=N` | `{"code":200,"data":{"id","width","height","config":{"fixedResolution","sizeChangedCount","webrtcAvailable","vncUsername"}}}`, waits up to 30 s when `id` is current; `vncUsername` only in `labwc` with `VNC_PASSWORD` |
 | `api/health` | `success` (200) or `unhealthy` (503) |
 | `api/reset?w=W&h=H` | Restarts the desktop at WxH, `{"code":200}` once healthy |
 | `resize` | Resets `sizeChangedCount` and redirects to the client |
-| `api/live.flv` | FLV stream of the screen; 503 on the Wayland desktops |
 | `api/webrtc` | WebSocket: SDP offer in, SDP answer or `{"error"}` out, both as JSON (Wayland desktops only) |
 | `api/clipboard` | WebSocket: `{"text","initial"}` from the desktop, `{"text"}` to it |
 | `api/upload?name=N` | POST, body `application/octet-stream`: stores the file in the desktop user's home, `{"code":200,"data":{"name"}}` |

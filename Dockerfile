@@ -1,17 +1,14 @@
 # syntax=docker/dockerfile:1
 #
 # Build arguments:
-#   BASE_IMAGE      ubuntu:24.04 (default), ubuntu:26.04, debian:13
+#   BASE_IMAGE      ubuntu:26.04 (default), ubuntu:24.04, debian:13
 #   FLAVOR          xfce4 (default), gnome (X11 on ubuntu:24.04 and debian:13,
 #                   Wayland on ubuntu:26.04), labwc (Wayland, ubuntu:26.04 only)
-#   VIDEO           true installs ffmpeg for video mode (?video) of the X11
-#                   flavors; default false. The Wayland desktops always have
-#                   ffmpeg.
 #   NOVNC_VERSION   noVNC release tag without the leading "v"
 #
 # Multi-arch: docker buildx build --platform linux/amd64,linux/arm64 .
 
-ARG BASE_IMAGE=ubuntu:24.04
+ARG BASE_IMAGE=ubuntu:26.04
 
 ################################################################################
 # vncd: static musl binary, independent of the base image's glibc
@@ -53,22 +50,7 @@ LABEL org.opencontainers.image.title="docker-ubuntu-vnc-desktop" \
 COPY docker/install-packages.sh /usr/local/sbin/install-packages.sh
 RUN sh /usr/local/sbin/install-packages.sh "${FLAVOR}"
 
-# Video mode. Declared after the desktop layer so VIDEO=true reuses it.
-ARG VIDEO=false
-RUN case "${VIDEO}" in \
-      true) apt-get update \
-            && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg \
-            && apt-get clean && rm -rf /var/lib/apt/lists/* ;; \
-      false) ;; \
-      *) echo "VIDEO must be true or false, got '${VIDEO}'" >&2; exit 1 ;; \
-    esac
-
 COPY rootfs /
-# Sound on Wayland goes through PipeWire; the ALSA loopback launcher of the
-# X11 flavors would only show an error there.
-RUN if [ "${FLAVOR}" = labwc ] || [ "$(cat /etc/vncd/desktop 2>/dev/null)" = gnome-wayland ]; then \
-      rm /usr/share/applications/chromium-browser-sound.desktop /usr/local/bin/chromium-browser-sound.sh; \
-    fi
 COPY frontend /usr/local/lib/web/frontend
 COPY --from=novnc /novnc /usr/local/lib/web/frontend/static/novnc
 COPY --from=vncd /vncd /usr/local/bin/vncd

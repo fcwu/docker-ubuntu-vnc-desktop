@@ -12,10 +12,9 @@ The container runs a single Rust program, `vncd`, as its entrypoint. It starts t
 
 - [Quick Start](#quick-start)
 - [Environment variables](#environment-variables)
-- [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc)
+- [Video and sound: the Wayland desktops](#video-and-sound-the-wayland-desktops)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [Screen Resolution](#screen-resolution)
-- [Sound (Preview version and Linux only)](#sound-preview-version-and-linux-only)
 - [Extra programs](#extra-programs)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [License](#license)
@@ -36,23 +35,34 @@ Browse http://127.0.0.1:6080/
 
 ### Image tags
 
-Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-24.04-xfce4` of the newest release. The tags of release 5.0.0:
+Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-26.04-xfce4` of the newest release.
 
 | Base | Tags |
 |------|------|
-| Ubuntu 24.04 | `5.0.0-ubuntu-24.04-xfce4`, `5.0.0-ubuntu-24.04-gnome` |
-| Ubuntu 26.04 | `5.0.0-ubuntu-26.04-xfce4`, `5.0.0-ubuntu-26.04-gnome` |
-| Debian 13 | `5.0.0-debian-13-xfce4`, `5.0.0-debian-13-gnome` |
+| Ubuntu 26.04 | `<version>-ubuntu-26.04-xfce4`, `<version>-ubuntu-26.04-gnome`, `<version>-ubuntu-26.04-labwc` |
+| Ubuntu 24.04 | `<version>-ubuntu-24.04-xfce4`, `<version>-ubuntu-24.04-gnome` |
+| Debian 13 | `<version>-debian-13-xfce4`, `<version>-debian-13-gnome` |
 
-The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). Compressed, it is about 200 MB larger than `xfce4`, and at idle it uses about 460 MiB of memory against 130 MiB for `xfce4` (measured on arm64). GNOME 50 on Ubuntu 26.04 has no X11 session, so its `gnome` image runs on Wayland; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc). Power management and screen lock are not available, as the container has no systemd or logind.
+Pick the flavor by what you need:
+
+| Flavor | Desktop | Display | Video and sound in the browser | Idle memory |
+|--------|---------|---------|--------------------------------|-------------|
+| `xfce4` | Xfce | X11 | no, VNC picture only | about 130 MiB |
+| `gnome` on 24.04 and Debian 13 | GNOME Shell | X11 | no, VNC picture only | about 460 MiB |
+| `labwc` | labwc with waybar, light | Wayland | yes, over WebRTC | about 80 MiB |
+| `gnome` on 26.04 | Ubuntu Desktop (GNOME Shell 50) | Wayland | yes, over WebRTC | about 950 MiB |
+
+Memory was measured on arm64. To watch videos or hear the desktop, use `labwc`, or `gnome` on Ubuntu 26.04 for the full Ubuntu Desktop; see [Video and sound](#video-and-sound-the-wayland-desktops).
+
+The `gnome` flavor is GNOME Shell; on Ubuntu it has the look of a fresh Ubuntu Desktop install (Yaru, Ubuntu wallpaper and dock). GNOME 50 on Ubuntu 26.04 has no X11 session, so its `gnome` image runs on Wayland. Power management and screen lock are not available, as the container has no systemd or logind.
 
 <img src="screenshots/ubuntu-24.04-gnome.jpg" width=700/>
 
-The `labwc` flavor, a Wayland desktop streamed over WebRTC, is built on Ubuntu 26.04 only, as `<version>-ubuntu-26.04-labwc`; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc).
+The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
-Every `xfce4` tag and the X11 `gnome` tags have a `-video` variant, e.g. `5.0.0-ubuntu-24.04-xfce4-video`, that adds ffmpeg for [video mode](#sound-preview-version-and-linux-only). The tags ending in `-amd64` or `-arm64` are single-architecture build outputs. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
+Releases up to 5.0.0 also had `-video` tags that streamed the X11 desktops with sound through an ALSA loopback device. They are no longer built and their tags get no updates; use `labwc` or `gnome` on Ubuntu 26.04 instead. Up to 5.0.0, `latest` was Ubuntu 24.04 with Xfce; that image stays available as `<version>-ubuntu-24.04-xfce4`.
 
-Every tag except `latest` starts with a release version. If `docker pull` reports `manifest unknown` for a tag such as `ubuntu-24.04-xfce4`, add a version: `5.0.0-ubuntu-24.04-xfce4`.
+Every tag except `latest` starts with a release version. If `docker pull` reports `manifest unknown` for a tag such as `ubuntu-26.04-xfce4`, add a version: `5.1.0-ubuntu-26.04-xfce4`.
 
 Browser: Chromium on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
 
@@ -62,7 +72,7 @@ LXDE, LXQt and Debian 12 images are no longer built. Their last `lxde`, `lxqt` a
 
 ## Environment variables
 
-The container works without any settings. Passwords, a non-root user, a fixed screen size, sound and the other features are turned on with environment variables: pass them with `-e` and combine as many as you need.
+The container works without any settings. Passwords, a non-root user, a fixed screen size and the other features are turned on with environment variables: pass them with `-e` and combine as many as you need.
 
 ```shell
 docker run -p 6080:80 -p 5900:5900 \
@@ -83,17 +93,20 @@ docker run -p 6080:80 -p 5900:5900 \
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
 | `X11VNC_ARGS` | | Ignored since x11vnc was replaced by Xvnc; the container logs a warning. Use `XVNC_ARGS` |
-| `ALSADEV` | | ALSA device for sound, e.g. `hw:2,0`; see [Sound](#sound-preview-version-and-linux-only) |
 | `AGENT_API` | `false` | `true` serves screenshots, input and the MCP endpoint for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
 | `WEBRTC_PORT` | `8443` | Wayland only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
-| `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops with WebRTC](#wayland-desktops-with-webrtc) |
+| `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Video and sound](#video-and-sound-the-wayland-desktops) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
 `PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
 
-## Wayland desktops with WebRTC
+## Video and sound: the Wayland desktops
 
-The `labwc` flavor runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program. It is the light Wayland desktop: programs use the Yaru theme and the Ubuntu font, and at idle it uses about 80 MiB of memory (measured on arm64). For the full Ubuntu Desktop, use `gnome`. X11 programs run through Xwayland. The browser gets the screen as an H.264 video with sound over WebRTC; keyboard and mouse still go through VNC.
+The Wayland images, `labwc` and `gnome` on Ubuntu 26.04, stream the desktop to the browser as H.264 video with sound over WebRTC. Videos play smoothly and you hear what the desktop plays, with no sound device or kernel module on the host. Keyboard and mouse still go through VNC. The X11 images (`xfce4`, and `gnome` on 24.04 and Debian 13) show the VNC picture only and have no sound.
+
+### labwc
+
+`labwc` is the light desktop with video and sound. It runs the [labwc](https://labwc.github.io) Wayland compositor with a waybar panel, the foot terminal and Chromium as a Wayland program, with the Yaru theme and the Ubuntu font; at idle it uses about 80 MiB of memory (measured on arm64). X11 programs run through Xwayland. Pick it to watch videos, follow a video call or hear a program in the browser without the weight of GNOME.
 
 ```shell
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc
@@ -108,7 +121,8 @@ Browse http://127.0.0.1:6080/ and click the speaker button in the noVNC control 
 - Open the page with `?webrtc=0` to use VNC only.
 - With `VNC_PASSWORD` set, wayvnc asks VNC viewers for a user name as well: it is the desktop user, `root` unless `USER` is set. The web client fills it in and asks only for the password.
 - Live resize, the clipboard, typing with your own input method, file drop and the agent API work as in the other flavors. In `/api/windows` and the MCP `list_windows` tool, the window position and size are `null`, because Wayland does not tell other programs where windows are.
-- Video mode (`?video`, `/api/live.flv`) is not available; WebRTC replaces it.
+
+### GNOME on Ubuntu 26.04
 
 The `gnome` image on Ubuntu 26.04 is the Ubuntu Desktop session of GNOME Shell 50 on Wayland: Yaru, the Ubuntu wallpaper, the dock and desktop icons, with GNOME Terminal, Files and Chromium. At idle it uses about 950 MiB of memory (measured on arm64), as GNOME Shell draws in software. Its WebRTC stream, ports and `?webrtc=0` work as in `labwc`.
 
@@ -207,33 +221,6 @@ curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf \
 ## Typing Chinese, Japanese and Korean
 
 Type with your own computer's input method: switch to Cangjie, Zhuyin, Pinyin or any other input source and type in the VNC view as usual. The composition and the candidate window appear next to the mouse pointer, and the chosen text is typed into the focused desktop window. The desktop needs no input method of its own. This works in the bundled web client on computers with a keyboard; other VNC clients send keys as before.
-
-## Sound (Preview version and Linux only)
-
-It only works in Linux. 
-
-First of all, insert kernel module `snd-aloop` and specify `2` as the index of sound loop device
-
-```shell
-sudo modprobe snd-aloop index=2
-```
-
-Start the container
-
-```shell
-docker run -it --rm -p 6080:80 --device /dev/snd -e ALSADEV=hw:2,0 ghcr.io/fcwu/docker-ubuntu-vnc-desktop:5.0.0-ubuntu-24.04-xfce4-video
-```
-
-where `--device /dev/snd -e ALSADEV=hw:2,0` means to grant sound device to container and set basic ASLA config to use card 2.
-
-Video mode needs ffmpeg, which the default image leaves out. Use a `-video` tag as above, or build with `--build-arg VIDEO=true` (see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run)).
-
-Launch a browser with URL http://127.0.0.1:6080/?video, where `video` means to start with video mode (the screen is streamed as H.264 with sound; keyboard and mouse still go through VNC). Click the page once so the browser allows audio. Now you can start Chromium from the applications menu (Internet -> Web Browser (Sound)) and try to play some video. On an image without ffmpeg, `?video` shows the normal VNC view.
-
-Following is the screen capture of these operations. Turn on your sound at the end of video!
-
-[![demo video](http://img.youtube.com/vi/Kv9FGClP1-k/0.jpg)](http://www.youtube.com/watch?v=Kv9FGClP1-k)
-
 
 ## Extra programs
 

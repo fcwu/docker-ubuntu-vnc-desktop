@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install the desktop, VNC stack and browser for one flavor on Ubuntu or
 # Debian. Usage: install-packages.sh <xfce4|gnome|labwc>
-# ffmpeg for video mode of the X11 flavors is installed by the Dockerfile
-# (build arg VIDEO); the Wayland desktops always get it for WebRTC.
+# The Wayland desktops get ffmpeg for WebRTC; the X11 desktops have no
+# video stream or sound.
 # gnome is X11 on Ubuntu 24.04 and Debian 13 and Wayland on Ubuntu 26.04.
 set -eu
 
@@ -22,7 +22,7 @@ case "$DISTRO" in
 esac
 
 # The X11 flavors run Xvnc; labwc brings wayvnc and Xwayland instead.
-X11_PKGS="dbus-x11 x11-xserver-utils xauth tigervnc-standalone-server alsa-utils"
+X11_PKGS="dbus-x11 x11-xserver-utils xauth tigervnc-standalone-server"
 
 # Packages of the Wayland desktops: a session bus, PipeWire as the sound
 # server and ffmpeg for WebRTC.

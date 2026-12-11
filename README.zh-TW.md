@@ -30,7 +30,7 @@ docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-deskto
 
 <img src="screenshots/ubuntu-26.04-xfce4.jpg" width=700/>
 
-工具列浮在頁面頂端中央，滑鼠離開兩秒後會收起，只留一個小把手；把滑鼠移到最上緣就會再出現，按圖釘可以讓它一直顯示。工具列上有兩個設定要注意：
+工具列浮在頁面頂端中央，滑鼠離開兩秒後會收起，只留一個小把手；滑鼠碰到把手才會再出現，按圖釘可以讓它一直顯示。工具列上有兩個設定要注意：
 
 - **聲音預設關閉。** `labwc` 和 Ubuntu 26.04 的 `gnome` 要按橘色的喇叭按鈕才聽得到桌面的聲音；每次打開頁面都會從靜音開始。按鈕在 WebRTC 畫面開始播放後才出現。其他 image 沒有聲音。
 - **桌面大小跟著瀏覽器視窗。** 想固定大小，到設定（齒輪）關掉 **Resize desktop with window**；瀏覽器會記住這個選擇。

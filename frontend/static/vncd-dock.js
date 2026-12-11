@@ -1,8 +1,8 @@
 // Floating dock that replaces noVNC's side control bar.
 //
 // The dock sits at the top center of the page. It hides two seconds after
-// the pointer leaves it and leaves a handle at the top; the top edge, the
-// handle or a tap brings it back, and the pin keeps it shown. Each control
+// the pointer leaves it and leaves a handle at the top; only the pointer on
+// the handle, or a tap on it, brings it back, and the pin keeps it shown. Each control
 // clicks noVNC's own button (or the ones vncd-hook.js adds) or changes
 // noVNC's own settings input, so noVNC keeps its behavior and storage.
 import UI from './novnc/app/ui.js';
@@ -10,7 +10,6 @@ import _ from './novnc/app/localization.js';
 
 const $ = (id) => document.getElementById(id);
 const HIDE_AFTER_MS = 2000;
-const REVEAL_PX = 10;
 const HOVER_PAD = 12;
 const NOTICE_MS = 15000;
 const PIN_KEY = 'vncd.dockPinned';
@@ -25,13 +24,13 @@ const css = `
   backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45); transition: transform 0.22s ease, opacity 0.22s ease; }
 #vncd_dock_wrap.vncd_dock_hidden #vncd_dock { transform: translateY(-70px); opacity: 0; pointer-events: none; }
-#vncd_dock_handle { pointer-events: auto; position: absolute; top: 0; width: 120px; height: 22px; display: flex;
+#vncd_dock_handle { pointer-events: none; position: absolute; top: 0; width: 84px; height: 14px; display: flex;
   justify-content: center; cursor: pointer; opacity: 0; transition: opacity 0.2s; }
-#vncd_dock_handle::before { content: ""; width: 72px; height: 8px; margin-top: 4px; border-radius: 5px;
+#vncd_dock_handle::before { content: ""; width: 72px; height: 8px; margin-top: 3px; border-radius: 5px;
   background: rgba(28, 29, 34, 0.9); border: 1px solid rgba(255, 255, 255, 0.4);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6); }
 #vncd_dock_handle:hover::before { background: #e95420; border-color: #e95420; }
-#vncd_dock_wrap.vncd_dock_hidden #vncd_dock_handle { opacity: 1; }
+#vncd_dock_wrap.vncd_dock_hidden #vncd_dock_handle { opacity: 1; pointer-events: auto; }
 #vncd_dock_wrap button { appearance: none; min-width: 0; margin: 0; font: inherit; color: inherit; }
 #vncd_dock .vncd_dock_b { width: 36px; height: 36px; padding: 0; display: grid; place-items: center;
   border: 0; border-radius: 10px; background: none; cursor: pointer; position: relative; }
@@ -222,13 +221,21 @@ function box(el) {
   return { left, top, right: left + el.offsetWidth, bottom: top + el.offsetHeight, width: el.offsetWidth };
 }
 
+function inside(el, x, y, pad) {
+  const r = box(el);
+  return r.width > 0 && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+}
+
+// Over the shown dock or an open popover, with a margin so the dock does
+// not slip away at its edge.
 function overDock(x, y) {
-  const els = [dock, handle, ...wrap.querySelectorAll('.vncd_dock_pop:not([hidden])')];
-  return els.some((el) => {
-    const r = box(el);
-    return r.width > 0 && x >= r.left - HOVER_PAD && x <= r.right + HOVER_PAD &&
-      y >= r.top - HOVER_PAD && y <= r.bottom + HOVER_PAD;
-  });
+  const els = [dock, ...wrap.querySelectorAll('.vncd_dock_pop:not([hidden])')];
+  return els.some((el) => inside(el, x, y, HOVER_PAD));
+}
+
+// A hidden dock comes back only when the pointer touches the handle.
+function overHandle(x, y) {
+  return inside(handle, x, y, 0);
 }
 
 function mayHide() {
@@ -240,7 +247,7 @@ function scheduleHide() {
   hideTimer = setTimeout(() => {
     hideTimer = null;
     // The pointer may have come to rest on the dock since.
-    if (!mayHide() || overDock(lastX, lastY)) return;
+    if (!mayHide() || overDock(lastX, lastY) || overHandle(lastX, lastY)) return;
     wrap.classList.add('vncd_dock_hidden');
   }, HIDE_AFTER_MS);
 }
@@ -248,7 +255,8 @@ function scheduleHide() {
 document.addEventListener('pointermove', (e) => {
   lastX = e.clientX;
   lastY = e.clientY;
-  if (e.clientY <= REVEAL_PX || overDock(e.clientX, e.clientY)) show();
+  const hidden = wrap.classList.contains('vncd_dock_hidden');
+  if (hidden ? overHandle(e.clientX, e.clientY) : overDock(e.clientX, e.clientY)) show();
   else scheduleHide();
 }, true);
 

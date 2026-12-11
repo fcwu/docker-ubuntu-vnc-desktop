@@ -36,7 +36,7 @@ Browse http://127.0.0.1:6080/
 
 <img src="screenshots/ubuntu-26.04-xfce4.jpg" width=700/>
 
-The toolbar floats at the top center of the page. It slides away two seconds after the pointer leaves it and leaves a small handle; move the pointer to the top edge to bring it back, or click the pin to keep it. Two settings there:
+The toolbar floats at the top center of the page. It slides away two seconds after the pointer leaves it and leaves a small handle; touch the handle with the pointer to bring it back, or click the pin to keep it. Two settings there:
 
 - **Sound starts off.** In `labwc` and `gnome` on Ubuntu 26.04, click the orange speaker button to hear the desktop; the page starts muted every time it opens. The button appears once the WebRTC picture is playing. The other images have no sound.
 - **The desktop follows the browser window size.** To keep its size, turn off **Resize desktop with window** in Settings (the gear); the browser remembers the choice.

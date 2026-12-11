@@ -62,12 +62,12 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 ## Features
 
 - **Video and sound** in the browser with `labwc`, or `gnome` on Ubuntu 26.04, over WebRTC; see [Wayland desktops](#wayland-desktops-video-and-sound). The X11 images show the VNC picture only.
+- **Agent API and MCP** for AI agents: screenshots, mouse, keyboard and the window list; see [Agent API and MCP](#agent-api-and-mcp).
 - **Screen size follows the browser window.** Half a second after you stop resizing, the desktop takes the new size; open windows stay and the connection is kept. Turn off **Resize desktop with window** in the noVNC Settings panel to keep the size, then use the **Fit desktop to window** button or open `/resize` to fit once. With several viewers and the setting on, the last window to change size wins. `RESOLUTION=1920x1080` fixes the size and disables both.
 - **Copy files into the desktop** by dragging them from your file manager onto the desktop. They land in the desktop user's home directory, a taken name becomes `name (1).ext`, and the status bar shows the progress. Scripts can post a file: `curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`.
 - **Type Chinese, Japanese and Korean** with your own computer's input method: the candidate window appears next to the pointer and the chosen text goes into the focused desktop window. The desktop needs no input method of its own.
 - **Clipboard** in both directions, with any Unicode text. Automatic sync needs HTTPS or `http://localhost`; otherwise use the noVNC clipboard panel.
 - **Chromium** on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
-- **Agent API and MCP** for AI agents: screenshots, mouse, keyboard and the window list; see [Agent API and MCP](#agent-api-and-mcp).
 - **HTTPS and sub-paths** through a reverse proxy; see [Running behind a reverse proxy](#running-behind-a-reverse-proxy).
 - **Extra programs** started and restarted with the desktop; see [Extra programs](#extra-programs).
 

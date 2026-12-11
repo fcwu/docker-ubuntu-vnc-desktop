@@ -1,8 +1,8 @@
 // Web client wrapper around noVNC.
 //
 // Polls /api/state (long polling), asks the server to resize the X screen
-// to the browser window unless RESOLUTION is fixed, keeps the noVNC iframe
-// connected, resizes again when the browser window changes size (unless
+// to the browser window unless RESOLUTION is fixed, loads the noVNC iframe
+// again when it failed to load, resizes again when the browser window changes size (unless
 // the "Resize desktop with window" setting is off) or the noVNC "Fit
 // desktop to window" button asks.
 (function () {
@@ -15,7 +15,7 @@
     return;
   }
 
-  const MAX_ERRORS = 10;
+  const RETRY_WAITS_MS = [1000, 2000, 4000, 5000];
   const vncFrame = document.getElementById('vncFrame');
   const message = document.getElementById('message');
 
@@ -24,13 +24,12 @@
   let stateID = -1;
   let errorCount = 0;
   let timer = null;
-  let disconnectedSince = null;
   let fixedResolution = null;
   let resizing = false;
   let resizeAgain = false;
   let autoTimer = null;
   let lastAsked = null;   // { w, h, at } of the last resize request
-  const RELOAD_AFTER_MS = 5000;
+  const FRAME_RELOAD_AFTER_S = 5;
   // The window size has to hold this long before the desktop follows it.
   const AUTO_RESIZE_DELAY_MS = 500;
   // noVNC learns the new screen size a moment after /api/reset returns.
@@ -138,13 +137,14 @@
     }
   }
 
-  function countError() {
+  // While vncd is unreachable (a restart), keep asking with the same
+  // growing waits as the reconnect in the frame; the dock shows the state.
+  function retryDelay() {
     errorCount += 1;
-    if (errorCount > MAX_ERRORS) {
-      showError('Service is unavailable. Please check the container and reload this page.');
-      return false;
-    }
-    return true;
+    // A restarted vncd counts state ids from the start again; an old id
+    // would make it wait for the next change before answering.
+    stateID = -1;
+    return RETRY_WAITS_MS[Math.min(errorCount - 1, RETRY_WAITS_MS.length - 1)];
   }
 
   function reconnect(force) {
@@ -159,8 +159,8 @@
         port: String(port),
         path: location.pathname.substring(1) + 'websockify',
         encrypt: location.protocol === 'https:' ? '1' : '0',
-        reconnect: '1',
-        reconnect_delay: '1000',
+        // vncd-hook.js reconnects with growing waits instead.
+        reconnect: '0',
         logging: 'warn',
       });
       vncFrame.src = 'static/novnc/vnc.html?' + params.toString();
@@ -181,8 +181,7 @@
     try {
       const body = await getJSON('api/state', params);
       if (body.code !== 200) {
-        if (!countError()) return;
-        schedule();
+        schedule(retryDelay());
         return;
       }
       errorCount = 0;
@@ -198,7 +197,6 @@
         lastAsked = { w: w, h: h, at: Date.now() };
         const reset = await getJSON('api/reset', { w: w, h: h });
         if (reset.code !== 200) {
-          countError();
           showError(reset.errorMessage || 'Resize failed');
         } else {
           showError('');
@@ -208,7 +206,7 @@
       if (vncState === 'stopped') reconnect(false);
       schedule(0);
     } catch (e) {
-      if (countError()) schedule();
+      schedule(retryDelay());
     }
   }
 
@@ -222,7 +220,6 @@
     if (!data) return;
     if (data.from === 'novnc' && data.state) {
       vncState = data.state;
-      disconnectedSince = vncState === 'disconnected' ? Date.now() : null;
       tellFrame();
       if (vncState === 'connected') scheduleAutoResize();
     }
@@ -247,12 +244,25 @@
     get stateID() { return stateID; },
   };
 
-  // noVNC retries on its own (reconnect=1). Reload the client only when it
-  // stays disconnected, e.g. after the page was opened while the server was
-  // still starting.
+  // The hook in the frame reconnects by itself. Load the frame again only
+  // when it has no hook, e.g. an error page because vncd was unreachable
+  // while the frame loaded.
+  function frameHasHook() {
+    try {
+      return typeof vncFrame.contentWindow.vncdScreenSize === 'function';
+    } catch (e) {
+      return false;
+    }
+  }
+  let hooklessSeconds = 0;
   setInterval(() => {
-    if (disconnectedSince !== null && Date.now() - disconnectedSince > RELOAD_AFTER_MS) {
-      disconnectedSince = null;
+    if (vncState === 'stopped' || frameHasHook()) {
+      hooklessSeconds = 0;
+      return;
+    }
+    hooklessSeconds += 1;
+    if (hooklessSeconds >= FRAME_RELOAD_AFTER_S) {
+      hooklessSeconds = 0;
       reconnect(true);
     }
   }, 1000);

@@ -3,6 +3,7 @@
 
 mod agent;
 mod auth;
+mod browser;
 mod clipboard;
 mod conf_d;
 mod config;

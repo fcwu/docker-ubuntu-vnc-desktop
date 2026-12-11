@@ -57,6 +57,7 @@ const css = `
   margin: 10px 0 2px; font-weight: 500; }
 .vncd_dock_pop .vncd_dock_row { display: flex; align-items: center; justify-content: space-between; gap: 14px;
   padding: 8px 0; }
+.vncd_dock_pop .vncd_dock_row[hidden] { display: none; }
 .vncd_dock_pop .vncd_dock_row + .vncd_dock_row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
 .vncd_dock_pop small { display: block; color: #a9a9b3; font-size: 11.5px; margin-top: 2px; }
 .vncd_dock_sw { width: 34px; height: 20px; border-radius: 10px; background: #4a4b52; position: relative;
@@ -167,9 +168,8 @@ wrap.innerHTML = `
       <div>${esc(_('View only'))}</div>
       <button class="vncd_dock_sw" data-setting="noVNC_setting_view_only"></button>
     </div>
-    <div class="vncd_dock_row">
-      <button class="vncd_dock_danger" data-action="disconnect">${esc(_('Disconnect'))}</button>
-      <button class="vncd_dock_danger" data-action="logout" hidden>${esc(_('Log out'))}</button>
+    <div class="vncd_dock_row" data-row="logout" hidden>
+      <button class="vncd_dock_danger" data-action="logout">${esc(_('Log out'))}</button>
     </div>
   </div>`;
 document.body.appendChild(wrap);
@@ -331,10 +331,6 @@ const actions = {
     else scheduleHide();
     sync();
   },
-  disconnect: () => {
-    closePops();
-    UI.disconnect();
-  },
   logout: async () => {
     closePops();
     try {
@@ -359,7 +355,7 @@ function apiUrl(name, search) {
 fetch(apiUrl('state', 'id=-1'), { credentials: 'same-origin', cache: 'no-store' })
   .then((res) => res.json())
   .then((st) => {
-    if (st.data.config.webPassword) wrap.querySelector('[data-action=logout]').hidden = false;
+    if (st.data.config.webPassword) wrap.querySelector('[data-row=logout]').hidden = false;
   })
   .catch(() => {});
 
@@ -410,6 +406,7 @@ const hiddenIn = (el) => !el || el.classList.contains('noVNC_hidden') || el.hidd
 let noticeShown = false;
 let soundShown = null;
 let wasConnected = false;
+let wasEverConnected = false;
 let noticeTimer = null;
 
 function soundAvailable() {
@@ -426,15 +423,22 @@ function sync() {
   const state = rfb ? rfb._rfbConnectionState : 'disconnected';
   const isConnected = state === 'connected';
   dock.querySelector('.vncd_dock_dot').classList.toggle('vncd_on', isConnected);
-  let text = isConnected ? _('Connected') : state === 'connecting' ? _('Connecting...') : _('Disconnected');
+  // Until the first connection the page is connecting; after it, every
+  // attempt is a reconnect. The hook retries by itself.
+  let text = isConnected ? _('Connected') : wasEverConnected ? _('Reconnecting...') : _('Connecting...');
   if (isConnected && rfb._fbWidth) text += ` · ${rfb._fbWidth}×${rfb._fbHeight}`;
   const sound = soundAvailable();
   if (sound) text += ' · WebRTC';
   dock.querySelector('.vncd_dock_text').textContent = text;
+  // noVNC still writes its status into its hidden popup: the last failure.
+  const status = $('noVNC_status');
+  dock.querySelector('.vncd_dock_text').title =
+    !isConnected && status && status.classList.contains('noVNC_status_error') ? status.textContent : '';
   if (!isConnected) show();
   // The dock may hide only once connected: start the timer then.
   if (isConnected && !wasConnected) scheduleHide();
   wasConnected = isConnected;
+  if (isConnected) wasEverConnected = true;
 
   const on = sound && soundOn();
   const s = control('sound');

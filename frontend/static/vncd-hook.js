@@ -21,6 +21,10 @@
 //    ?webrtc=0 on the page keeps the VNC picture.
 // 7. Replaces noVNC's side control bar with the floating dock of
 //    vncd-dock.js, whose controls drive the buttons above.
+// 8. Reconnects by itself after a disconnect or a failed attempt, waiting
+//    longer each time, and hides noVNC's connect dialog, overlay and
+//    status popups. The page loads noVNC with reconnect=0, so noVNC never
+//    retries on its own.
 //
 // The state is polled instead of taken from RFB events: a connection can
 // fail or succeed before this module gets a chance to add listeners.
@@ -40,8 +44,44 @@ function current() {
   return 'disconnected';
 }
 
+// ---------------------------------------------------------------------------
+// Reconnect
+
+// Waits before each attempt; the last one repeats.
+const RECONNECT_WAITS_MS = [1000, 2000, 4000, 5000];
+let attempt = 0;
+let nextAttemptAt = null;
+
+const hideStyle = document.createElement('style');
+hideStyle.textContent = `
+#noVNC_connect_dlg, #noVNC_transition, #noVNC_status, #noVNC_credentials_dlg {
+  display: none !important; }
+`;
+document.head.appendChild(hideStyle);
+
+// Called on every poll. A connection in progress (UI.rfb set) is left
+// alone; without one, the next attempt starts after the wait.
+function reconnectTick(state) {
+  if (state === 'connected') {
+    attempt = 0;
+    nextAttemptAt = null;
+    return;
+  }
+  if (UI.rfb) return;
+  if (nextAttemptAt === null) {
+    nextAttemptAt = Date.now() + RECONNECT_WAITS_MS[Math.min(attempt, RECONNECT_WAITS_MS.length - 1)];
+    return;
+  }
+  if (Date.now() < nextAttemptAt) return;
+  attempt += 1;
+  nextAttemptAt = null;
+  console.info('vncd: reconnecting, attempt ' + attempt);
+  UI.connect();
+}
+
 setInterval(() => {
   const s = current();
+  reconnectTick(s);
   if (s !== last) {
     last = s;
     if (window.parent !== window) {

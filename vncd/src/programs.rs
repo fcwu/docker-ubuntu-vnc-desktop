@@ -57,7 +57,18 @@ impl ProgramSpec {
                 cfg.runtime_dir().display().to_string(),
             ),
         ]);
+        browser_api_env(cfg, &mut self.env);
         self
+    }
+}
+
+/// Tells the Chromium wrapper (`/etc/chromium.d/vncd-remote-debugging`) to
+/// serve the DevTools protocol for the Browser API.
+pub const BROWSER_API_ENV: &str = "DESKDUET_BROWSER_API";
+
+fn browser_api_env(cfg: &Config, env: &mut Vec<(String, String)>) {
+    if cfg.agent_api && !env.iter().any(|(k, _)| k == BROWSER_API_ENV) {
+        env.push((BROWSER_API_ENV.into(), "1".into()));
     }
 }
 
@@ -184,6 +195,7 @@ pub const XWAYLAND_DISPLAY: &str = ":0";
 /// `DISPLAY=:1`, which exists only in the X11 flavors; on Wayland it gets
 /// the compositor's socket, the session bus and Xwayland's display instead.
 pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
+    browser_api_env(cfg, &mut spec.env);
     if !cfg.desktop.is_wayland() {
         return;
     }
@@ -206,6 +218,16 @@ pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
             xwayland_auth_link(cfg).display().to_string(),
         ));
     }
+}
+
+/// Chromium on the desktop as the desktop user, for the Browser API. It is
+/// started on demand and not supervised: the user may close it.
+pub fn browser(cfg: &Config) -> ProgramSpec {
+    let mut p =
+        ProgramSpec::new("chromium", strings(&["/usr/bin/chromium"]), 0).for_desktop_user(cfg);
+    p.x_group = false;
+    extra_program_env(cfg, &mut p);
+    p
 }
 
 /// GNOME Shell gives Xwayland a cookie file with a random name in the
@@ -638,6 +660,39 @@ mod tests {
             .rev()
             .find(|(key, _)| key == k)
             .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn browser_api_switch() {
+        let has = |p: &ProgramSpec| p.env.iter().any(|(k, v)| k == BROWSER_API_ENV && v == "1");
+        for flavor in ["xfce4", "labwc", "gnome"] {
+            let off = cfg(&[("VNCD_DESKTOP", flavor)]);
+            let on = cfg(&[("VNCD_DESKTOP", flavor), ("AGENT_API", "true")]);
+            // The programs that run as the desktop user.
+            let session = |c: &Config| {
+                desktop(c)
+                    .into_iter()
+                    .filter(|p| p.directory.is_some())
+                    .collect::<Vec<_>>()
+            };
+            assert!(!session(&on).is_empty(), "{flavor}");
+            assert!(session(&on).iter().all(has), "{flavor}");
+            assert!(!session(&off).iter().any(has), "{flavor}");
+            let mut extra = ProgramSpec::new("x", strings(&["/bin/true"]), 99);
+            extra_program_env(&on, &mut extra);
+            extra_program_env(&on, &mut extra);
+            assert_eq!(
+                extra
+                    .env
+                    .iter()
+                    .filter(|(k, _)| k == BROWSER_API_ENV)
+                    .count(),
+                1
+            );
+            let mut extra = ProgramSpec::new("x", strings(&["/bin/true"]), 99);
+            extra_program_env(&off, &mut extra);
+            assert!(!has(&extra));
+        }
     }
 
     #[test]

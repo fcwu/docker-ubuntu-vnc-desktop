@@ -99,7 +99,7 @@ docker run -p 6080:80 \
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
 | `LANG` | `C.UTF-8` | 桌面的 locale；image 裡有的 UTF-8 locale 都可以設 |
 | `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
-| `AGENT_API` | `false` | 設 `true` 開啟給 AI agent 用的截圖、輸入和 MCP endpoint；見 [Agent API 與 MCP](#agent-api-與-mcp) |
+| `AGENT_API` | `false` | 設 `true` 開啟給 AI agent 用的截圖、輸入、MCP endpoint 和 Chromium 的 DevTools protocol；見 [Agent API 與 MCP](#agent-api-與-mcp) |
 | `WEBRTC_PORT` | `8443` | 僅 Wayland：WebRTC 串流的 UDP port；用 `-p 8443:8443/udp` 開出來 |
 | `WEBRTC_HOST` | 頁面網址的 host | 僅 Wayland：瀏覽器送 WebRTC 串流的目標位址；見 [Wayland 桌面的影音](#wayland-桌面的影音) |
 | `VNCD_LOG` | `info` | `vncd` 的 log filter，例如 `debug` |
@@ -245,6 +245,30 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 - 座標是螢幕像素。縮小的截圖會在 `X-Screen-Width`/`X-Screen-Height`（HTTP）或文字內容（MCP）附上實際大小。
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
 - Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。
+
+### Browser API
+
+設 `AGENT_API=true` 後，桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。Playwright 這類瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。
+
+在桌面自己的 MCP server 之外，再加上 [Playwright MCP](https://github.com/microsoft/playwright-mcp)：
+
+```shell
+claude mcp add browser -- npx @playwright/mcp@latest \
+  --cdp-endpoint http://localhost:6080/api/browser \
+  --cdp-header "Authorization: Bearer secret"
+```
+
+也可以在 Playwright 程式裡連：
+
+```js
+const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser', {
+  headers: { Authorization: 'Bearer secret' },
+});
+```
+
+- Chromium 沒開時，第一個請求會在桌面上把它開起來。如果已經開著一個用別的方式啟動的 Chromium，請求會回 503，把它關掉再試一次。
+- Chromium 只在容器內的 127.0.0.1:9222 監聽，agent 透過 web port 加上網頁密碼連進來。
+- CDP 能控制整個瀏覽器，包括這個 profile 的 cookie 和已儲存的密碼。
 
 ## 疑難排解
 

@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -25,6 +25,7 @@ use tracing::{info, warn};
 
 use crate::agent::{self, Bounds, InputRequest};
 use crate::auth::{self, Auth, Guess, SessionEnd};
+use crate::browser::{self, Browser};
 use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, Resolution, VNC_PORT};
 use crate::mcp;
@@ -41,6 +42,7 @@ struct Ctx {
     auth: Option<Arc<Auth>>,
     /// The VNC server `/websockify` bridges to, on 127.0.0.1.
     vnc_port: u16,
+    browser: Arc<Browser>,
 }
 
 impl Ctx {
@@ -253,10 +255,21 @@ fn app_with_vnc(
     auth: Option<Arc<Auth>>,
     vnc_port: u16,
 ) -> axum::routing::RouterIntoService<Body> {
+    let browser = Browser::new(&state.cfg);
+    app_with(state, auth, vnc_port, browser)
+}
+
+fn app_with(
+    state: Arc<AppState>,
+    auth: Option<Arc<Auth>>,
+    vnc_port: u16,
+    browser: Arc<Browser>,
+) -> axum::routing::RouterIntoService<Body> {
     let ctx = Ctx {
         state: state.clone(),
         auth: auth.clone(),
         vnc_port,
+        browser,
     };
     // no-cache makes browsers check Last-Modified, so an upgraded image's
     // pages and scripts take effect on the next load.
@@ -270,6 +283,8 @@ fn app_with_vnc(
         .route("/api/input", post(api_input))
         .route("/api/windows", get(api_windows))
         .route("/api/mcp", post(api_mcp).get(mcp_get))
+        .route("/api/browser", any(api_browser))
+        .route("/api/browser/{*rest}", any(api_browser))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), agent_guard));
     let type_route = Router::new()
         .route("/api/type", post(api_type))
@@ -805,6 +820,11 @@ async fn api_upload(
     }
 }
 
+/// `/api/browser/...`: Chromium's DevTools endpoint, for agents.
+async fn api_browser(State(ctx): State<Ctx>, Ended(end): Ended, req: Request) -> Response {
+    browser::proxy(&ctx.browser, &ctx.state.cfg, req, end).await
+}
+
 async fn websockify(State(ctx): State<Ctx>, Ended(end): Ended, ws: WebSocketUpgrade) -> Response {
     ws.protocols(["binary"]).on_upgrade(move |ws| async move {
         tokio::select! {
@@ -1304,6 +1324,174 @@ mod tests {
             .header(header::COOKIE, &cookie)
             .header("sec-fetch-site", "cross-site");
         assert_eq!(call(&public, out, "").await.0, StatusCode::FORBIDDEN);
+    }
+
+    /// A stand-in for Chromium's DevTools server: `/json/version` names a
+    /// browser WebSocket on its own address, `PUT /json/new` echoes its
+    /// query, and the WebSocket echoes text. It records the request headers.
+    async fn fake_devtools() -> (u16, Arc<Mutex<Vec<HeaderMap>>>) {
+        let seen: Arc<Mutex<Vec<HeaderMap>>> = Arc::default();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let record = seen.clone();
+        let fake = Router::new()
+            .route(
+                "/json/version",
+                axum::routing::get(move || async move {
+                    Json(json!({
+                        "Browser": "Chrome/156",
+                        "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/b1")
+                    }))
+                }),
+            )
+            .route(
+                "/json/new",
+                axum::routing::put(|uri: Uri| async move { Json(json!({ "query": uri.query() })) }),
+            )
+            .route(
+                "/devtools/browser/b1",
+                axum::routing::get(|ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(|mut ws| async move {
+                        while let Some(Ok(m)) = ws.recv().await {
+                            if let Message::Text(t) = m {
+                                let _ = ws.send(Message::Text(format!("echo {t}").into())).await;
+                            }
+                        }
+                    })
+                }),
+            )
+            .layer(middleware::from_fn(move |req: Request, next: Next| {
+                let record = record.clone();
+                async move {
+                    record.lock().unwrap().push(req.headers().clone());
+                    next.run(req).await
+                }
+            }));
+        tokio::spawn(async move { axum::serve(l, fake).await.unwrap() });
+        (port, seen)
+    }
+
+    fn browser_app(
+        vars: &[(&str, &str)],
+        port: u16,
+    ) -> (axum::routing::RouterIntoService<Body>, tempfile::TempDir) {
+        let (state, _, dir) = setup(vars);
+        let auth = web_auth(&state.cfg);
+        let b = Browser::with(port, None, Duration::from_millis(300));
+        (app_with(state, auth, VNC_PORT, b), dir)
+    }
+
+    #[tokio::test]
+    async fn browser_api_forwards_devtools_requests() {
+        let (port, seen) = fake_devtools().await;
+        let (svc, _d) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
+        let req = Request::builder()
+            .uri("/api/browser/json/version")
+            .header(header::HOST, "localhost:6080")
+            .header(header::AUTHORIZATION, "Bearer pw")
+            .header(header::COOKIE, "a=b");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["Browser"], "Chrome/156");
+        assert_eq!(
+            v["webSocketDebuggerUrl"],
+            "ws://localhost:6080/api/browser/devtools/browser/b1"
+        );
+        let h = seen.lock().unwrap()[0].clone();
+        assert_eq!(h[header::HOST], format!("127.0.0.1:{port}").as_str());
+        assert!(h.get(header::AUTHORIZATION).is_none());
+        assert!(h.get(header::COOKIE).is_none());
+        assert!(h.get(header::ORIGIN).is_none());
+        // Other methods and the query string pass through.
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/browser/json/new?about:blank")
+            .header(header::AUTHORIZATION, "Bearer pw");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("about:blank"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn browser_api_behind_a_tls_proxy_and_url_root() {
+        let (port, _) = fake_devtools().await;
+        let (svc, _d) = browser_app(
+            &[("AGENT_API", "true"), ("RELATIVE_URL_ROOT", "desk")],
+            port,
+        );
+        let req = Request::builder()
+            .uri("/desk/api/browser/json/version")
+            .header(header::HOST, "example.com")
+            .header("x-forwarded-proto", "https");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body.contains("\"wss://example.com/desk/api/browser/devtools/browser/b1\""),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_api_refusals() {
+        let (port, seen) = fake_devtools().await;
+        let version = || Request::builder().uri("/api/browser/json/version");
+        let (off, _d1) = browser_app(&[("WEB_PASSWORD", "pw")], port);
+        let req = version().header(header::AUTHORIZATION, "Bearer pw");
+        assert_eq!(call(&off, req, "").await.0, StatusCode::NOT_FOUND);
+        let (on, _d2) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
+        assert_eq!(call(&on, version(), "").await.0, StatusCode::UNAUTHORIZED);
+        let req = version()
+            .header(header::AUTHORIZATION, "Bearer pw")
+            .header(header::HOST, "localhost:6080")
+            .header(header::ORIGIN, "https://evil.example");
+        assert_eq!(call(&on, req, "").await.0, StatusCode::FORBIDDEN);
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "a refused request reached Chromium"
+        );
+        // Nothing listens and nothing can be started.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = l.local_addr().unwrap().port();
+        drop(l);
+        let (none, _d3) = browser_app(&[("AGENT_API", "true")], closed);
+        let (status, _, body) = call(&none, version(), "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("DevTools port"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn browser_api_websocket_ends_with_the_session() {
+        use tokio_tungstenite::tungstenite::Message as M;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (port, _) = fake_devtools().await;
+        let (svc, _d) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
+        let cookie = session(&svc, "pw").await;
+        let addr = serve(svc.clone()).await;
+        let mut req = format!("ws://{addr}/api/browser/devtools/browser/b1")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut ws = tokio_tungstenite::client_async(req, tcp).await.unwrap().0;
+        ws.send(M::Text("hi".into())).await.unwrap();
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(m, M::Text("echo hi".into()));
+        let out = Request::builder()
+            .method("POST")
+            .uri("/api/logout")
+            .header(header::COOKIE, &cookie);
+        assert_eq!(call(&svc, out, "").await.0, StatusCode::NO_CONTENT);
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(_)) = ws.next().await {}
+        })
+        .await;
+        assert!(closed.is_ok(), "browser socket still open after log out");
     }
 
     /// A VNC server with VNC authentication that, once in, sends `INIT`

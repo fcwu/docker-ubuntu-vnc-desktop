@@ -66,7 +66,6 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 - **Copy files into the desktop** by dragging them from your file manager onto the desktop. They land in the desktop user's home directory, a taken name becomes `name (1).ext`, and the status bar shows the progress. Scripts can post a file: `curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`.
 - **Type Chinese, Japanese and Korean** with your own computer's input method: the candidate window appears next to the pointer and the chosen text goes into the focused desktop window. The desktop needs no input method of its own.
 - **Clipboard** in both directions, with any Unicode text. Automatic sync needs HTTPS or `http://localhost`; otherwise use the noVNC clipboard panel.
-- **Passwords**: `VNC_PASSWORD` for the web client and VNC viewers on port 5900, `HTTP_PASSWORD` for basic authentication, and `USER`/`PASSWORD` for a non-root desktop user with `sudo`.
 - **Chromium** on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
 - **Agent API and MCP** for AI agents: screenshots, mouse, keyboard and the window list; see [Agent API and MCP](#agent-api-and-mcp).
 - **HTTPS and sub-paths** through a reverse proxy; see [Running behind a reverse proxy](#running-behind-a-reverse-proxy).

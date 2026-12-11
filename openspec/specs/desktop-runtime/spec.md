@@ -55,19 +55,19 @@ When `USER` is set to a name other than `root`, the runtime SHALL create that ac
 - **THEN** the container exits with a non-zero status and an error message naming `USER`
 
 ### Requirement: VNC options
-In the X11 flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In `gnome` on `ubuntu:26.04`, `VNC_PASSWORD` SHALL make the VNC server in `vncd` require that password with VNC authentication, only its first 8 characters counting, and `XVNC_ARGS` SHALL be ignored with a warning in the log. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password, offering security types that noVNC supports, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. When `X11VNC_ARGS` is set, the runtime SHALL log a warning that names `XVNC_ARGS` and SHALL NOT pass its value to any program.
+`VNC_PASSWORD` SHALL protect only the VNC server on port 5900, for VNC viewers that connect there directly; the web client SHALL never ask for it. In the X11 flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In `gnome` on `ubuntu:26.04`, `VNC_PASSWORD` SHALL make the VNC server in `vncd` require that password with VNC authentication, only its first 8 characters counting, and `XVNC_ARGS` SHALL be ignored with a warning in the log. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. When `X11VNC_ARGS` is set, the runtime SHALL log a warning that names `XVNC_ARGS` and SHALL NOT pass its value to any program.
 
 #### Scenario: VNC password
 - **WHEN** an `xfce4` container starts with `VNC_PASSWORD=secret`
-- **THEN** a VNC client on port 5900 must supply `secret` to connect, and the web client prompts for it
+- **THEN** a VNC client on port 5900 must supply `secret` to connect, and the web client connects without asking for it
 
 #### Scenario: VNC password on GNOME on Wayland
 - **WHEN** a `gnome` container on `ubuntu:26.04` starts with `VNC_PASSWORD=secret`
-- **THEN** noVNC and TigerVNC's `vncviewer` ask only for a password and connect with `secret`, and a wrong password is refused
+- **THEN** TigerVNC's `vncviewer` on port 5900 asks only for a password and connects with `secret`, and a wrong password is refused
 
 #### Scenario: VNC password on Wayland
 - **WHEN** a `labwc` container starts with `USER=doro` and `VNC_PASSWORD=secret`
-- **THEN** noVNC asks for a user name and password, and connects with `doro` and `secret`
+- **THEN** a VNC viewer on port 5900 that supports Apple Remote Desktop authentication connects with `doro` and `secret`
 
 #### Scenario: Extra Xvnc arguments
 - **WHEN** `XVNC_ARGS="-ZlibLevel 1 -CompareFB 0"` is set
@@ -93,11 +93,11 @@ In the X11 flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC au
 - **THEN** the same `gnome-shell` process and terminal window remain, the top bar spans 1600 pixels, and VNC clients and WebRTC peers receive the new size without reconnecting
 
 ### Requirement: Secrets are not inherited
-`PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` SHALL NOT appear in the environment of any process started by the runtime.
+`PASSWORD`, `VNC_PASSWORD`, `WEB_PASSWORD` and `HTTP_PASSWORD` SHALL NOT appear in the environment of any process started by the runtime.
 
 #### Scenario: Desktop shell environment
-- **WHEN** the container runs with all three variables set and a terminal is opened on the desktop
-- **THEN** `env` in that terminal lists none of the three variables
+- **WHEN** the container runs with all four variables set and a terminal is opened on the desktop
+- **THEN** `env` in that terminal lists none of the four variables
 
 ### Requirement: Extra supervised programs
 The runtime SHALL read `[program:<name>]` sections from `/etc/supervisor/conf.d/*.conf` and supervise each program with the keys `command`, `user`, `directory`, `environment`, `priority` and `autostart`. These programs SHALL get `DISPLAY=:1` in the X11 flavors, and in the Wayland flavors (`labwc`, and `gnome` on `ubuntu:26.04`) `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` of the desktop session and Xwayland's `DISPLAY`. Unknown keys SHALL be ignored with a warning.
@@ -262,3 +262,14 @@ In `gnome` on `ubuntu:26.04` `vncd` SHALL implement the agent operations with th
 #### Scenario: Window list on GNOME
 - **WHEN** a terminal and Chromium are open and a client requests `/api/windows`
 - **THEN** both windows are listed with titles, app IDs and geometry inside the screen, one of them as `active`
+
+### Requirement: Browser DevTools port
+When `AGENT_API` is on, Chromium started on the desktop by any means (desktop menu, dock, terminal, or `vncd` for the Browser API) SHALL listen for the Chrome DevTools Protocol on 127.0.0.1:9222 and on no other address. When `AGENT_API` is off, Chromium SHALL start without a DevTools port. The runtime SHALL tell the Chromium wrapper through `DESKDUET_BROWSER_API=1` in the environment of the desktop session and of the extra supervised programs, and SHALL NOT set it when `AGENT_API` is off.
+
+#### Scenario: Browser from the desktop menu
+- **WHEN** `AGENT_API=true` and the user starts Chromium from the desktop menu
+- **THEN** `curl -s 127.0.0.1:9222/json/version` in a desktop terminal returns Chromium's version JSON, and nothing listens on port 9222 on the container's other addresses
+
+#### Scenario: Agent API off
+- **WHEN** the container runs without `AGENT_API` and the user starts Chromium
+- **THEN** nothing listens on port 9222

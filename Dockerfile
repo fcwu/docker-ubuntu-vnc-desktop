@@ -42,8 +42,8 @@ RUN apk add --no-cache curl \
 ################################################################################
 FROM ${BASE_IMAGE}
 ARG FLAVOR=xfce4
-LABEL org.opencontainers.image.title="docker-ubuntu-vnc-desktop" \
-      org.opencontainers.image.source="https://github.com/fcwu/docker-ubuntu-vnc-desktop" \
+LABEL org.opencontainers.image.title="DeskDuet" \
+      org.opencontainers.image.source="https://github.com/fcwu/deskduet" \
       org.opencontainers.image.licenses="Apache-2.0" \
       maintainer="fcwu.tw@gmail.com"
 

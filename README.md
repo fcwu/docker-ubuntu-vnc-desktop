@@ -1,10 +1,14 @@
-# docker-ubuntu-vnc-desktop
+# DeskDuet
 
 English | [繁體中文](README.zh-TW.md)
 
-[![ci](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml)
+[![ci](https://github.com/fcwu/deskduet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/deskduet/actions/workflows/ci.yml)
 
-docker-ubuntu-vnc-desktop is a Docker image that shows an Ubuntu or Debian desktop in the browser: Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
+*A desktop for humans and AI, in harmony.*
+
+DeskDuet is a Docker image with an Ubuntu or Debian desktop that a person uses in the browser while an AI agent drives it through an HTTP API or MCP; set `AGENT_API=true` for the agent. The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
+
+DeskDuet was called `docker-ubuntu-vnc-desktop` until 6.x. Those images stay at `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` and get no updates; pull `ghcr.io/fcwu/deskduet` instead.
 
 The container runs one Rust program, `vncd`, as its entrypoint. It starts the VNC server and the desktop, keeps them running, and serves the browser client, the VNC WebSocket bridge and a small HTTP API. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -29,7 +33,7 @@ The container runs one Rust program, `vncd`, as its entrypoint. It starts the VN
 Run the container and open port `6080`:
 
 ```shell
-docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 Browse http://127.0.0.1:6080/
@@ -43,7 +47,7 @@ The toolbar floats at the top center of the page. It slides away two seconds aft
 
 ### Image tags
 
-Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-26.04-xfce4` of the newest release.
+Images are published to `ghcr.io/fcwu/deskduet` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-26.04-xfce4` of the newest release.
 
 | Base | Tags |
 |------|------|
@@ -51,7 +55,7 @@ Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd6
 | Ubuntu 24.04 | `<version>-ubuntu-24.04-xfce4`, `<version>-ubuntu-24.04-gnome` |
 | Debian 13 | `<version>-debian-13-xfce4`, `<version>-debian-13-gnome` |
 
-Every tag except `latest` starts with a release version, e.g. `5.1.0-ubuntu-26.04-xfce4`. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
+Every tag except `latest` starts with a release version, e.g. `7.0.0-ubuntu-26.04-xfce4`. To build an image yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#build-and-run).
 
 Pick the flavor by what you need:
 
@@ -86,7 +90,7 @@ The container works without any settings. Passwords, a non-root user, a fixed sc
 docker run -p 6080:80 -p 5900:5900 \
   -e USER=doro -e PASSWORD=secret \
   -e VNC_PASSWORD=vncpass -e RESOLUTION=1920x1080 \
-  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 | Variable | Default | Meaning |
@@ -112,7 +116,7 @@ docker run -p 6080:80 -p 5900:5900 \
 `labwc` and `gnome` on Ubuntu 26.04 stream the desktop as H.264 video with Opus sound over WebRTC, with no sound device or kernel module on the host. Keyboard and mouse still go through VNC. Publish the WebRTC UDP port next to the web port, open the page and click the speaker button in the toolbar to turn the sound on:
 
 ```shell
-docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc
+docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/deskduet:<version>-ubuntu-26.04-labwc
 ```
 
 `labwc` is the light choice: the [labwc](https://labwc.github.io) compositor with a waybar panel, the foot terminal and Chromium, about 80 MiB at idle. `gnome` on 26.04 is the full Ubuntu Desktop session of GNOME Shell 50, about 950 MiB at idle because GNOME Shell draws in software.
@@ -176,7 +180,7 @@ server {
 To serve the desktop under a sub-path such as `https://example.com/desk/`, set `RELATIVE_URL_ROOT` to the path without leading or trailing slashes, and have the proxy forward `/desk/` unchanged, without stripping the prefix:
 
 ```shell
-docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/deskduet
 ```
 
 The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
@@ -192,7 +196,7 @@ user=doro
 ```
 
 ```shell
-docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/clock.conf ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/clock.conf ghcr.io/fcwu/deskduet
 ```
 
 To run a command once when the desktop starts, put a `.desktop` file in `~/.config/autostart` of the desktop user.
@@ -203,7 +207,7 @@ With `AGENT_API=true` the container is a desktop for AI agents: they can take sc
 
 ```shell
 docker run -p 6080:80 -e AGENT_API=true -e HTTP_PASSWORD=secret \
-  -v /dev/shm:/dev/shm ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+  -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 Add it to Claude Code as an MCP server (user `root` unless `USER` is set):
@@ -239,8 +243,8 @@ curl -u root:secret http://localhost:6080/api/windows
 
 ## Troubleshooting and FAQ
 
-1. Chromium crashes: give the container more shared memory with `-v /dev/shm:/dev/shm` or `--shm-size 2g`, https://github.com/fcwu/docker-ubuntu-vnc-desktop/issues/112
-2. `docker pull` reports `manifest unknown`: add a release version to the tag, e.g. `5.1.0-ubuntu-26.04-xfce4`.
+1. Chromium crashes: give the container more shared memory with `-v /dev/shm:/dev/shm` or `--shm-size 2g`, https://github.com/fcwu/deskduet/issues/112
+2. `docker pull` reports `manifest unknown`: add a release version to the tag, e.g. `7.0.0-ubuntu-26.04-xfce4`.
 3. Run a program at login: put a `.desktop` file in `~/.config/autostart` of the desktop user, or use an [extra program](#extra-programs).
 
 ## License

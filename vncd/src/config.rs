@@ -22,7 +22,7 @@ pub const MAX_DIMENSION: u32 = 8192;
 pub const DESKTOP_FILE: &str = "/etc/vncd/desktop";
 /// README section on terminating TLS in front of the container.
 pub const REVERSE_PROXY_DOCS: &str =
-    "https://github.com/fcwu/docker-ubuntu-vnc-desktop#running-behind-a-reverse-proxy";
+    "https://github.com/fcwu/deskduet#running-behind-a-reverse-proxy";
 
 /// Variables that carry secrets. They are removed from the environment of
 /// every child process.

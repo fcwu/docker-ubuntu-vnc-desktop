@@ -1,6 +1,6 @@
 .PHONY: build buildx run shell test lint clean
 
-REPO       ?= ghcr.io/fcwu/docker-ubuntu-vnc-desktop
+REPO       ?= ghcr.io/fcwu/deskduet
 TAG        ?= latest
 # ubuntu:26.04, ubuntu:24.04, debian:13
 BASE_IMAGE ?= ubuntu:26.04

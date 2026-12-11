@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- labwc defaults of docker-ubuntu-vnc-desktop. Users override them in
+<!-- labwc defaults of DeskDuet. Users override them in
      ~/.config/labwc/rc.xml. -->
 <labwc_config>
   <theme>

@@ -1,5 +1,5 @@
 //! vncd: PID 1, process supervisor and web gateway of the
-//! docker-ubuntu-vnc-desktop image.
+//! DeskDuet image.
 
 mod agent;
 mod clipboard;

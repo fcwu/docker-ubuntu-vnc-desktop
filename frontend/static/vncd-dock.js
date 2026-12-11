@@ -169,6 +169,7 @@ wrap.innerHTML = `
     </div>
     <div class="vncd_dock_row">
       <button class="vncd_dock_danger" data-action="disconnect">${esc(_('Disconnect'))}</button>
+      <button class="vncd_dock_danger" data-action="logout" hidden>${esc(_('Log out'))}</button>
     </div>
   </div>`;
 document.body.appendChild(wrap);
@@ -334,7 +335,33 @@ const actions = {
     closePops();
     UI.disconnect();
   },
+  logout: async () => {
+    closePops();
+    try {
+      await fetch(apiUrl('logout'), { method: 'POST', credentials: 'same-origin' });
+    } catch (e) {
+      // the reload shows whatever state the server is in
+    }
+    window.top.location.reload();
+  },
 };
+
+// vncd's API, relative to this page in the noVNC directory.
+function apiUrl(name, search) {
+  const url = new URL('../../api/' + name, location.href);
+  url.username = '';
+  url.password = '';
+  if (search) url.search = search;
+  return url.toString();
+}
+
+// "Log out" only makes sense when a web password guards the page.
+fetch(apiUrl('state', 'id=-1'), { credentials: 'same-origin', cache: 'no-store' })
+  .then((res) => res.json())
+  .then((st) => {
+    if (st.data.config.webPassword) wrap.querySelector('[data-action=logout]').hidden = false;
+  })
+  .catch(() => {});
 
 // Keep keyboard focus on the desktop: buttons do not take it.
 wrap.addEventListener('mousedown', (e) => {

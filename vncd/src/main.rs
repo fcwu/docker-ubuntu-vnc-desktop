@@ -2,6 +2,7 @@
 //! DeskDuet image.
 
 mod agent;
+mod auth;
 mod clipboard;
 mod conf_d;
 mod config;
@@ -11,6 +12,7 @@ mod mcp;
 mod procs;
 mod programs;
 mod rfb;
+mod rfbclient;
 mod setup;
 mod state;
 mod supervisor;
@@ -39,7 +41,7 @@ use crate::clipboard::ClipboardHub;
 use crate::config::{Config, Desktop, INTERNAL_API_PORT, NOVNC_PORT, SECRET_VARS, VNC_PORT};
 use crate::state::{AppState, SupervisedDesktop};
 use crate::supervisor::Supervisor;
-use crate::web::BasicAuth;
+use crate::web::web_auth;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -120,6 +122,12 @@ fn run() -> Result<()> {
         warn!("{w}");
     }
     if let Some(w) = cfg.removed_x11vnc_warning() {
+        warn!("{w}");
+    }
+    if let Some(w) = cfg.ignored_http_password_warning() {
+        warn!("{w}");
+    }
+    if let Some(w) = cfg.open_web_warning() {
         warn!("{w}");
     }
     let password_file = setup::run(&cfg)?;
@@ -251,7 +259,16 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
 }
 
 async fn start_listeners(cfg: &Config, state: Arc<AppState>) -> Result<()> {
-    let auth = BasicAuth::from_config(cfg);
+    let auth = web_auth(cfg);
+    if let Some(a) = auth.clone() {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                tick.tick().await;
+                a.sweep();
+            }
+        });
+    }
     let public = web::app(state.clone(), auth.clone());
 
     let bind = |port: u16| async move {
@@ -283,7 +300,9 @@ async fn serve_plain(
     listener: TcpListener,
     svc: axum::routing::RouterIntoService<axum::body::Body>,
 ) {
-    let make = axum::ServiceExt::<axum::extract::Request>::into_make_service(svc);
+    let make = axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<
+        SocketAddr,
+    >(svc);
     if let Err(e) = axum::serve(listener, make).await {
         error!("http listener failed: {e}");
     }

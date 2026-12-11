@@ -81,9 +81,9 @@ Image 發佈在 `ghcr.io/fcwu/deskduet`，支援 `linux/amd64` 和 `linux/arm64`
 不設任何變數就能用。密碼、非 root 使用者、固定解析度等選項都用環境變數設定：用 `-e` 傳入，可以任意組合。
 
 ```shell
-docker run -p 6080:80 -p 5900:5900 \
+docker run -p 6080:80 \
   -e USER=doro -e PASSWORD=secret \
-  -e VNC_PASSWORD=vncpass -e RESOLUTION=1920x1080 \
+  -e WEB_PASSWORD=webpass -e RESOLUTION=1920x1080 \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
@@ -91,8 +91,9 @@ docker run -p 6080:80 -p 5900:5900 \
 |------|------|------|
 | `USER` | `root` | 桌面使用者，第一次啟動時建立並給 `sudo` 權限；桌面以這個使用者執行 |
 | `PASSWORD` | `ubuntu` | `USER` 的密碼（root 不使用） |
-| `VNC_PASSWORD` | | 網頁用戶端和 VNC viewer 的密碼；VNC viewer 連 5900 port（用 `-p 5900:5900` 開出來） |
-| `HTTP_PASSWORD` | | 網頁用戶端啟用 HTTP basic authentication，使用者名稱是 `USER` |
+| `WEB_PASSWORD` | | 網頁用戶端與 HTTP API 的密碼，見[密碼](#密碼) |
+| `HTTP_PASSWORD` | | `WEB_PASSWORD` 的舊名稱，仍然有效；兩個都設時用 `WEB_PASSWORD` |
+| `VNC_PASSWORD` | | 只給連 5900 port 的 VNC viewer 用，見[密碼](#密碼) |
 | `RESOLUTION` | 跟著瀏覽器視窗 | 固定解析度，例如 `1920x1080`；見 [功能](#功能) |
 | `HTTP_PORT` | `80` | 容器內網頁用戶端的 port |
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
@@ -103,7 +104,17 @@ docker run -p 6080:80 -p 5900:5900 \
 | `WEBRTC_HOST` | 頁面網址的 host | 僅 Wayland：瀏覽器送 WebRTC 串流的目標位址；見 [Wayland 桌面的影音](#wayland-桌面的影音) |
 | `VNCD_LOG` | `info` | `vncd` 的 log filter，例如 `debug` |
 
-`PASSWORD`、`VNC_PASSWORD`、`HTTP_PASSWORD` 會從桌面所有程序的環境變數中移除。
+`PASSWORD`、`VNC_PASSWORD`、`WEB_PASSWORD`、`HTTP_PASSWORD` 會從桌面所有程序的環境變數中移除。
+
+### 密碼
+
+`WEB_PASSWORD` 保護網頁、VNC WebSocket 和所有 `/api/` 路徑。瀏覽器會先看到 DeskDuet 登入頁，輸入密碼後直接進桌面，不會再問其他密碼。登入狀態在以下情況結束：7 天沒使用、在工具列設定裡按「Log out」、容器重啟。
+
+- 腳本和 agent 直接帶密碼：`Authorization: Bearer <password>`。HTTP basic authentication 也可以，使用者名稱隨便填，例如 `curl -u x:<password>`。
+- 密碼錯誤時，回應會等 1 秒。同一個位址 15 分鐘內錯 10 次，之後會收到 `429 Too Many Requests`，直到這 15 分鐘過完。放在 reverse proxy 後面時，所有用戶端的位址都是 proxy，一個人亂試會讓其他人一起被擋 15 分鐘。
+- 沒設 `WEB_PASSWORD` 時，連得到這個 port 的人都能用桌面，`vncd` 啟動時會在 log 警告。
+
+`VNC_PASSWORD` 只給連 5900 port 的 VNC viewer 用，沒加 `-p 5900:5900` 就不會開出去。VNC 認證只用前 8 個字元，加密是老舊的 DES，所以 5900 port 不要對外開，或只綁 localhost（`-p 127.0.0.1:5900:5900`）再透過 SSH 連。網頁用戶端不會問 `VNC_PASSWORD`，由 `vncd` 自己登入 VNC server。
 
 ## Wayland 桌面的影音
 
@@ -119,7 +130,7 @@ docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/deskduet:<version>-ubuntu-26
 
 - 所有觀看者共用一個 UDP port `8443`；要換 port，設 `WEBRTC_PORT` 並開那個 port。瀏覽器 5 秒內連不到時，頁面改顯示 VNC 畫面。加上 `?webrtc=0` 只用 VNC。
 - Reverse proxy 不轉送 UDP，放在 proxy 後面時把 `WEBRTC_HOST` 設成瀏覽器連得到的 Docker host 位址。沒有 TURN server。
-- `labwc` 設了 `VNC_PASSWORD` 時，VNC viewer 也會要使用者名稱：就是桌面使用者，沒設 `USER` 時是 `root`。26.04 的 `gnome` 只認 `VNC_PASSWORD` 的前 8 個字元。
+- `labwc` 設了 `VNC_PASSWORD` 時，連 5900 port 的 VNC viewer 也會要使用者名稱：就是桌面使用者，沒設 `USER` 時是 `root`。viewer 必須支援 Apple Remote Desktop 認證。26.04 的 `gnome` 只認 `VNC_PASSWORD` 的前 8 個字元。
 - `labwc` 的 `/api/windows` 不提供視窗位置和大小，因為 Wayland 不讓其他程式知道視窗在哪。
 - GNOME 的檔案管理員（Files）不能以 root 執行：要用就設 `USER`。
 
@@ -167,7 +178,7 @@ server {
 }
 ```
 
-**Cloudflare Tunnel**（`cloudflared`）不需要憑證也不用開 port：把 public hostname 指到容器的 HTTP 服務，例如 `http://desktop:80`。WebSocket 不用額外設定。用 Cloudflare Access 或 `HTTP_PASSWORD` 保護這個 hostname，否則任何拿到網址的人都能用這個桌面。
+**Cloudflare Tunnel**（`cloudflared`）不需要憑證也不用開 port：把 public hostname 指到容器的 HTTP 服務，例如 `http://desktop:80`。WebSocket 不用額外設定。用 Cloudflare Access 或 `WEB_PASSWORD` 保護這個 hostname，否則任何拿到網址的人都能用這個桌面。
 
 ### 子路徑
 
@@ -200,15 +211,15 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 設 `AGENT_API=true` 後，容器就是給 AI agent 用的桌面：可以透過 HTTP 或 [MCP](https://modelcontextprotocol.io) 截圖、點擊、打字、列出視窗，不需要 VNC client，image 裡也不用 `xdotool`。
 
 ```shell
-docker run -p 6080:80 -e AGENT_API=true -e HTTP_PASSWORD=secret \
+docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
-加到 Claude Code 當 MCP server（沒設 `USER` 時使用者是 `root`）：
+加到 Claude Code 當 MCP server：
 
 ```shell
 claude mcp add --transport http desktop http://localhost:6080/api/mcp \
-  --header "Authorization: Basic $(printf root:secret | base64)"
+  --header "Authorization: Bearer secret"
 ```
 
 然後直接用一般的話問 Claude，例如：
@@ -222,18 +233,18 @@ claude mcp add --transport http desktop http://localhost:6080/api/mcp \
 MCP 工具有 `screenshot`、`click`、`move`、`drag`、`scroll`、`key`、`type`、`list_windows`。同樣的操作用 HTTP：
 
 ```shell
-curl -u root:secret -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
-curl -u root:secret -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{"actions": [
+curl -H 'Authorization: Bearer secret' -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{"actions": [
   {"type": "click", "x": 640, "y": 400},
   {"type": "type", "text": "中文 hello"},
   {"type": "key", "keys": "ctrl+s"}
 ]}'
-curl -u root:secret http://localhost:6080/api/windows
+curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 ```
 
 - 座標是螢幕像素。縮小的截圖會在 `X-Screen-Width`/`X-Screen-Height`（HTTP）或文字內容（MCP）附上實際大小。
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
-- Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `HTTP_PASSWORD`。來自其他網站的請求會被拒絕。
+- Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。
 
 ## 疑難排解
 

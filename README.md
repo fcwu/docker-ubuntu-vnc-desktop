@@ -87,9 +87,9 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 The container works without any settings. Passwords, a non-root user, a fixed screen size and the other options are set with environment variables: pass them with `-e` and combine as many as you need.
 
 ```shell
-docker run -p 6080:80 -p 5900:5900 \
+docker run -p 6080:80 \
   -e USER=doro -e PASSWORD=secret \
-  -e VNC_PASSWORD=vncpass -e RESOLUTION=1920x1080 \
+  -e WEB_PASSWORD=webpass -e RESOLUTION=1920x1080 \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
@@ -97,8 +97,9 @@ docker run -p 6080:80 -p 5900:5900 \
 |----------|---------|---------|
 | `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
 | `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
-| `VNC_PASSWORD` | | Password for the web client and for VNC viewers, which connect to port 5900 (publish it with `-p 5900:5900`) |
-| `HTTP_PASSWORD` | | Enables HTTP basic authentication on the web client, with user name `USER` |
+| `WEB_PASSWORD` | | Password of the web client and the HTTP API; see [Passwords](#passwords) |
+| `HTTP_PASSWORD` | | Older name of `WEB_PASSWORD`, still accepted; `WEB_PASSWORD` wins when both are set |
+| `VNC_PASSWORD` | | Password for VNC viewers on port 5900 only; see [Passwords](#passwords) |
 | `RESOLUTION` | follows the browser window | Fixed screen size such as `1920x1080`; see [Features](#features) |
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
@@ -109,7 +110,17 @@ docker run -p 6080:80 -p 5900:5900 \
 | `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops](#wayland-desktops-video-and-sound) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
-`PASSWORD`, `VNC_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
+`PASSWORD`, `VNC_PASSWORD`, `WEB_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
+
+### Passwords
+
+`WEB_PASSWORD` guards the page, the VNC WebSocket and every `/api/` path. The browser shows a DeskDuet login page; after the password the desktop opens with no other prompt. The session lasts until it is unused for 7 days, until "Log out" in the toolbar settings, or until the container restarts.
+
+- Scripts and agents send the password itself: `Authorization: Bearer <password>`. HTTP basic authentication with any user name also works, e.g. `curl -u x:<password>`.
+- After a wrong password the answer waits 1 second. After 10 wrong passwords within 15 minutes from one address, that address gets `429 Too Many Requests` until the 15 minutes are over. Behind a reverse proxy every client has the proxy's address, so one client guessing locks out the others for that time.
+- Without `WEB_PASSWORD`, anyone who reaches the port can use the desktop, and `vncd` logs a warning at start.
+
+`VNC_PASSWORD` is only for VNC viewers that connect to port 5900, which is not published unless you add `-p 5900:5900`. VNC authentication uses only the first 8 characters and old DES encryption, so keep port 5900 unpublished or bind it to localhost (`-p 127.0.0.1:5900:5900`) and reach it over SSH. The web client never asks for `VNC_PASSWORD`: `vncd` logs in to the VNC server itself.
 
 ## Wayland desktops: video and sound
 
@@ -125,7 +136,7 @@ docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/deskduet:<version>-ubuntu-26
 
 - One UDP port, `8443`, serves every viewer; to use another, set `WEBRTC_PORT` and publish that one. If the browser cannot reach it within 5 seconds, the page shows the VNC picture instead. `?webrtc=0` uses VNC only.
 - Behind a reverse proxy, set `WEBRTC_HOST` to an address of the Docker host that browsers can reach, since proxies do not forward UDP. There is no TURN server.
-- In `labwc` with `VNC_PASSWORD`, VNC viewers also ask for a user name: the desktop user, `root` unless `USER` is set. In `gnome` on 26.04 only the first 8 characters of `VNC_PASSWORD` count.
+- In `labwc` with `VNC_PASSWORD`, VNC viewers on port 5900 also ask for a user name: the desktop user, `root` unless `USER` is set. The viewer has to support Apple Remote Desktop authentication. In `gnome` on 26.04 only the first 8 characters of `VNC_PASSWORD` count.
 - In `labwc`, `/api/windows` gives no window position or size, because Wayland does not tell other programs where windows are.
 - GNOME Files does not run as root: set `USER` to use it.
 
@@ -173,7 +184,7 @@ server {
 }
 ```
 
-**Cloudflare Tunnel** (`cloudflared`) needs no certificate or open port: point a public hostname at the container's HTTP service, for example `http://desktop:80`. WebSockets pass through without extra settings. Protect the hostname with Cloudflare Access or `HTTP_PASSWORD`, since the desktop is otherwise open to anyone with the URL.
+**Cloudflare Tunnel** (`cloudflared`) needs no certificate or open port: point a public hostname at the container's HTTP service, for example `http://desktop:80`. WebSockets pass through without extra settings. Protect the hostname with Cloudflare Access or `WEB_PASSWORD`, since the desktop is otherwise open to anyone with the URL.
 
 ### Serving under a sub-path
 
@@ -206,15 +217,15 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 With `AGENT_API=true` the container is a desktop for AI agents: they can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image.
 
 ```shell
-docker run -p 6080:80 -e AGENT_API=true -e HTTP_PASSWORD=secret \
+docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
-Add it to Claude Code as an MCP server (user `root` unless `USER` is set):
+Add it to Claude Code as an MCP server:
 
 ```shell
 claude mcp add --transport http desktop http://localhost:6080/api/mcp \
-  --header "Authorization: Basic $(printf root:secret | base64)"
+  --header "Authorization: Bearer secret"
 ```
 
 Then ask Claude in plain words. Some things to try:
@@ -228,18 +239,18 @@ Then ask Claude in plain words. Some things to try:
 The MCP tools are `screenshot`, `click`, `move`, `drag`, `scroll`, `key`, `type` and `list_windows`. The same operations as plain HTTP:
 
 ```shell
-curl -u root:secret -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
-curl -u root:secret -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{"actions": [
+curl -H 'Authorization: Bearer secret' -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{"actions": [
   {"type": "click", "x": 640, "y": 400},
   {"type": "type", "text": "中文 hello"},
   {"type": "key", "keys": "ctrl+s"}
 ]}'
-curl -u root:secret http://localhost:6080/api/windows
+curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 ```
 
 - Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
 - Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
-- The agent API controls the desktop like a VNC viewer does. Set `HTTP_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused.
+- The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused.
 
 ## Troubleshooting and FAQ
 

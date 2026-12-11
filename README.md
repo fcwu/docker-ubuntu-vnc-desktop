@@ -1,5 +1,7 @@
 # docker-ubuntu-vnc-desktop
 
+English | [繁體中文](README.zh-TW.md)
+
 [![ci](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fcwu/docker-ubuntu-vnc-desktop/actions/workflows/ci.yml)
 
 docker-ubuntu-vnc-desktop is a Docker image that shows an Ubuntu or Debian desktop in the browser: Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
@@ -34,6 +36,11 @@ Browse http://127.0.0.1:6080/
 
 <img src="screenshots/ubuntu-26.04-xfce4.jpg" width=700/>
 
+Two settings in the noVNC control bar on the left:
+
+- **Sound starts off.** In `labwc` and `gnome` on Ubuntu 26.04, click the speaker button to hear the desktop; the page starts muted every time it opens. The button appears once the WebRTC picture is playing. The other images have no sound.
+- **The desktop follows the browser window size.** To keep its size, turn off **Resize desktop with window** in the Settings panel (the gear); the browser remembers the choice.
+
 ### Image tags
 
 Images are published to `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` for `linux/amd64` and `linux/arm64`. Each release publishes the tags `<version>-<base>-<flavor>`; `<version>` and `latest` are `<version>-ubuntu-26.04-xfce4` of the newest release.
@@ -61,7 +68,7 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 
 ## Features
 
-- **Video and sound** in the browser with `labwc`, or `gnome` on Ubuntu 26.04, over WebRTC; see [Wayland desktops](#wayland-desktops-video-and-sound). The X11 images show the VNC picture only.
+- **Video and sound** in the browser with `labwc`, or `gnome` on Ubuntu 26.04, over WebRTC. Sound starts off: click the speaker button in the control bar after each page load. See [Wayland desktops](#wayland-desktops-video-and-sound). The X11 images show the VNC picture only.
 - **Agent API and MCP** for AI agents: screenshots, mouse, keyboard and the window list; see [Agent API and MCP](#agent-api-and-mcp).
 - **Screen size follows the browser window.** Half a second after you stop resizing, the desktop takes the new size; open windows stay and the connection is kept. Turn off **Resize desktop with window** in the noVNC Settings panel to keep the size, then use the **Fit desktop to window** button or open `/resize` to fit once. With several viewers and the setting on, the last window to change size wins. `RESOLUTION=1920x1080` fixes the size and disables both.
 - **Copy files into the desktop** by dragging them from your file manager onto the desktop. They land in the desktop user's home directory, a taken name becomes `name (1).ext`, and the status bar shows the progress. Scripts can post a file: `curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`.
@@ -102,7 +109,7 @@ docker run -p 6080:80 -p 5900:5900 \
 
 ## Wayland desktops: video and sound
 
-`labwc` and `gnome` on Ubuntu 26.04 stream the desktop as H.264 video with Opus sound over WebRTC, with no sound device or kernel module on the host. Keyboard and mouse still go through VNC. Publish the WebRTC UDP port next to the web port, open the page and click the speaker button in the noVNC control bar:
+`labwc` and `gnome` on Ubuntu 26.04 stream the desktop as H.264 video with Opus sound over WebRTC, with no sound device or kernel module on the host. Keyboard and mouse still go through VNC. Publish the WebRTC UDP port next to the web port, open the page and click the speaker button in the noVNC control bar to turn the sound on:
 
 ```shell
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/docker-ubuntu-vnc-desktop:<version>-ubuntu-26.04-labwc

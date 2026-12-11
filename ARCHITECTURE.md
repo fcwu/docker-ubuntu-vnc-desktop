@@ -118,7 +118,7 @@ The injected module also handles files dropped onto the VNC view: drag events go
 | `api/windows` | `{"code":200,"data":{"active","windows":[{"id","title","class","x","y","width","height"}]}}`; geometry is `null` in `labwc` (agent API) |
 | `api/mcp` | MCP Streamable HTTP endpoint without sessions, tools for the same operations (agent API) |
 
-The agent API paths answer 404 unless `AGENT_API=true`, refuse requests whose `Origin` is another site (403) and POST bodies that are not `application/json` (415). `api/type` is always served; like `api/upload` it refuses requests whose `Sec-Fetch-Site` is not `same-origin` or `none` (403), so it works behind a proxy that rewrites `Host`, and bodies that are not `application/json` (415).
+The agent API paths answer 404 when `AGENT_API=false`, refuse requests whose `Origin` is another site (403) and POST bodies that are not `application/json` (415). `api/type` is always served; like `api/upload` it refuses requests whose `Sec-Fetch-Site` is not `same-origin` or `none` (403), so it works behind a proxy that rewrites `Host`, and bodies that are not `application/json` (415).
 
 All paths are also served under `/RELATIVE_URL_ROOT/`, and any path ending in `/websockify` reaches the bridge.
 

@@ -6,7 +6,7 @@
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet 是一個 Docker image，提供 Ubuntu 或 Debian 桌面：人在瀏覽器裡操作，AI agent 同時透過 HTTP API 或 MCP 操作同一個桌面，agent 要先設 `AGENT_API=true`。桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
+DeskDuet 是一個 Docker image，提供 Ubuntu 或 Debian 桌面：人在瀏覽器裡操作，AI agent 同時透過 HTTP API 或 MCP 操作同一個桌面。桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
 
 DeskDuet 到 6.x 為止叫 `docker-ubuntu-vnc-desktop`。那些 image 留在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，不再更新；請改用 `ghcr.io/fcwu/deskduet`。
 
@@ -66,13 +66,13 @@ Image 發佈在 `ghcr.io/fcwu/deskduet`，支援 `linux/amd64` 和 `linux/arm64`
 
 ## 功能
 
-- **影音**：用 `labwc` 或 Ubuntu 26.04 的 `gnome`，桌面畫面和聲音透過 WebRTC 送到瀏覽器。聲音預設關閉，每次載入頁面後要按工具列的喇叭按鈕。見 [Wayland 桌面的影音](#wayland-桌面的影音)。X11 image 只有 VNC 畫面。
-- **Agent API 與 MCP**：給 AI agent 截圖、操作滑鼠鍵盤、列出視窗；見 [Agent API 與 MCP](#agent-api-與-mcp)。
-- **桌面大小跟著瀏覽器視窗。** 停止調整視窗半秒後，桌面換成新的大小；開著的視窗會保留，連線不中斷。想固定大小，在工具列的設定關掉 **Resize desktop with window**，之後用 **Fit desktop to window** 按鈕或打開 `/resize` 手動調整一次。多個瀏覽器同時看同一個容器且都開著這個設定時，最後調整視窗的那個決定桌面大小。設了 `RESOLUTION=1920x1080` 就固定大小，設定和按鈕都會停用。
-- **拖檔案進桌面**：從檔案管理員拖到瀏覽器裡的桌面上，檔案會存到桌面使用者的家目錄；同名檔案存成 `name (1).ext`，狀態列會顯示進度。Script 也能上傳：`curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`。
-- **輸入中文、日文、韓文**：直接用你電腦上的輸入法，候選字視窗出現在游標旁邊，選好的字送進桌面上有焦點的視窗。桌面不需要裝輸入法。
-- **剪貼簿**雙向同步，支援所有 Unicode 文字。自動同步需要 HTTPS 或 `http://localhost`，其他情況用工具列的剪貼簿按鈕。
-- **Chromium** 每個 image 都有。Ubuntu 自己的 `chromium` 套件會裝 snap，容器裡跑不起來，所以 Ubuntu image 改用 [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps) 的 deb。
+- **影音**：`labwc` 和 Ubuntu 26.04 的 `gnome` 透過 WebRTC 傳畫面和聲音；見 [Wayland 桌面的影音](#wayland-桌面的影音)。
+- **Agent API 與 MCP**：截圖、滑鼠、鍵盤、視窗列表和瀏覽器；見 [Agent API 與 MCP](#agent-api-與-mcp)。
+- **桌面大小跟著瀏覽器視窗**，或用 `RESOLUTION=1920x1080` 固定。
+- **拖檔案進桌面**，檔案存到使用者家目錄。
+- **輸入中文、日文、韓文**，用你電腦上的輸入法。
+- **剪貼簿**雙向同步；自動同步需要 HTTPS 或 `localhost`。
+- **Chromium** 每個 image 都有。
 - **HTTPS 與子路徑**：透過 reverse proxy；見 [放在 reverse proxy 後面](#放在-reverse-proxy-後面)。
 - **額外程式**跟著桌面啟動、結束後自動重啟；見 [額外程式](#額外程式)。
 
@@ -99,7 +99,7 @@ docker run -p 6080:80 \
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
 | `LANG` | `C.UTF-8` | 桌面的 locale；image 裡有的 UTF-8 locale 都可以設 |
 | `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
-| `AGENT_API` | `false` | 設 `true` 開啟給 AI agent 用的截圖、輸入、MCP endpoint 和 Chromium 的 DevTools protocol；見 [Agent API 與 MCP](#agent-api-與-mcp) |
+| `AGENT_API` | `true` | 設 `false` 關閉給 AI agent 用的截圖、輸入、MCP 和瀏覽器 endpoint；見 [Agent API 與 MCP](#agent-api-與-mcp) |
 | `WEBRTC_PORT` | `8443` | 僅 Wayland：WebRTC 串流的 UDP port；用 `-p 8443:8443/udp` 開出來 |
 | `WEBRTC_HOST` | 頁面網址的 host | 僅 Wayland：瀏覽器送 WebRTC 串流的目標位址；見 [Wayland 桌面的影音](#wayland-桌面的影音) |
 | `VNCD_LOG` | `info` | `vncd` 的 log filter，例如 `debug` |
@@ -108,13 +108,9 @@ docker run -p 6080:80 \
 
 ### 密碼
 
-`WEB_PASSWORD` 保護網頁、VNC WebSocket 和所有 `/api/` 路徑。瀏覽器會先看到 DeskDuet 登入頁，輸入密碼後直接進桌面，不會再問其他密碼。登入狀態在以下情況結束：7 天沒使用、在工具列設定裡按「Log out」、容器重啟。
+`WEB_PASSWORD` 保護網頁、VNC WebSocket 和所有 `/api/` 路徑。瀏覽器會看到登入頁；腳本和 agent 帶 `Authorization: Bearer <password>`。沒設的話，連得到這個 port 的人都能操作桌面。
 
-- 腳本和 agent 直接帶密碼：`Authorization: Bearer <password>`。HTTP basic authentication 也可以，使用者名稱隨便填，例如 `curl -u x:<password>`。
-- 密碼錯誤時，回應會等 1 秒。同一個位址 15 分鐘內錯 10 次，之後會收到 `429 Too Many Requests`，直到這 15 分鐘過完。放在 reverse proxy 後面時，所有用戶端的位址都是 proxy，一個人亂試會讓其他人一起被擋 15 分鐘。
-- 沒設 `WEB_PASSWORD` 時，連得到這個 port 的人都能用桌面，`vncd` 啟動時會在 log 警告。
-
-`VNC_PASSWORD` 只給連 5900 port 的 VNC viewer 用，沒加 `-p 5900:5900` 就不會開出去。VNC 認證只用前 8 個字元，加密是老舊的 DES，所以 5900 port 不要對外開，或只綁 localhost（`-p 127.0.0.1:5900:5900`）再透過 SSH 連。網頁用戶端不會問 `VNC_PASSWORD`，由 `vncd` 自己登入 VNC server。
+`VNC_PASSWORD` 只給連 5900 port 的 VNC viewer 用。VNC 只取前 8 個字元，加密也弱，所以 5900 port 不要對外開，或只綁 `127.0.0.1`。
 
 ## Wayland 桌面的影音
 
@@ -208,10 +204,10 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 
 ## Agent API 與 MCP
 
-設 `AGENT_API=true` 後，容器就是給 AI agent 用的桌面：可以透過 HTTP 或 [MCP](https://modelcontextprotocol.io) 截圖、點擊、打字、列出視窗，不需要 VNC client，image 裡也不用 `xdotool`。
+AI agent 可以透過 HTTP 或 [MCP](https://modelcontextprotocol.io) 截圖、點擊、打字、列出視窗，不需要 VNC client，image 裡也不用 `xdotool`。
 
 ```shell
-docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \
+docker run -p 6080:80 -e WEB_PASSWORD=secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
@@ -244,11 +240,11 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 
 - 座標是螢幕像素。縮小的截圖會在 `X-Screen-Width`/`X-Screen-Height`（HTTP）或文字內容（MCP）附上實際大小。
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
-- Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。
+- Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。設 `AGENT_API=false` 可以關掉 agent API。
 
 ### Browser API
 
-設 `AGENT_API=true` 後，桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。Playwright 這類瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。
+桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。Playwright 這類瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。
 
 在桌面自己的 MCP server 之外，再加上 [Playwright MCP](https://github.com/microsoft/playwright-mcp)：
 

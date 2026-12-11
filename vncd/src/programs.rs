@@ -443,7 +443,7 @@ mod tests {
             p
         };
         let mut x = extra();
-        extra_program_env(&cfg(&[]), &mut x);
+        extra_program_env(&cfg(&[("AGENT_API", "false")]), &mut x);
         assert_eq!(x.env, [("DISPLAY".to_string(), ":1".to_string())]);
 
         let mut w = extra();
@@ -666,8 +666,8 @@ mod tests {
     fn browser_api_switch() {
         let has = |p: &ProgramSpec| p.env.iter().any(|(k, v)| k == BROWSER_API_ENV && v == "1");
         for flavor in ["xfce4", "labwc", "gnome"] {
-            let off = cfg(&[("VNCD_DESKTOP", flavor)]);
-            let on = cfg(&[("VNCD_DESKTOP", flavor), ("AGENT_API", "true")]);
+            let off = cfg(&[("VNCD_DESKTOP", flavor), ("AGENT_API", "false")]);
+            let on = cfg(&[("VNCD_DESKTOP", flavor)]);
             // The programs that run as the desktop user.
             let session = |c: &Config| {
                 desktop(c)

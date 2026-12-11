@@ -133,8 +133,8 @@ pub struct Config {
     /// ffmpeg found on `PATH`, which WebRTC needs; only the Wayland
     /// images install it.
     pub ffmpeg: Option<PathBuf>,
-    /// `AGENT_API`: serve screenshots, input injection, the window list
-    /// and the MCP endpoint.
+    /// `AGENT_API`, on unless set false: serve screenshots, input
+    /// injection, the window list, the MCP endpoint and the Browser API.
     pub agent_api: bool,
 }
 
@@ -214,7 +214,7 @@ impl Config {
             agent_api: get("AGENT_API")
                 .map(|v| parse_bool("AGENT_API", &v))
                 .transpose()?
-                .unwrap_or(false),
+                .unwrap_or(true),
             user,
             home,
         })
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(c.desktop, Desktop::Xfce4);
         assert!(c.xvnc_args.is_empty());
         assert_eq!(c.removed_x11vnc_warning(), None);
-        assert!(!c.agent_api);
+        assert!(c.agent_api);
     }
 
     #[test]
@@ -405,6 +405,8 @@ mod tests {
 
     #[test]
     fn agent_api_switch() {
+        assert!(cfg(&[]).unwrap().agent_api, "on by default");
+        assert!(!cfg(&[("AGENT_API", "0")]).unwrap().agent_api);
         assert!(cfg(&[("AGENT_API", "true")]).unwrap().agent_api);
         assert!(cfg(&[("AGENT_API", "1")]).unwrap().agent_api);
         assert!(cfg(&[("AGENT_API", "Yes")]).unwrap().agent_api);
@@ -499,12 +501,12 @@ mod tests {
             cfg(&[("WEB_PASSWORD", "a")]).unwrap().open_web_warning(),
             None
         );
-        let w = cfg(&[]).unwrap().open_web_warning().unwrap();
-        assert!(w.contains("no password"), "{w}");
-        let w = cfg(&[("AGENT_API", "true")])
+        let w = cfg(&[("AGENT_API", "false")])
             .unwrap()
             .open_web_warning()
             .unwrap();
+        assert!(w.contains("no password"), "{w}");
+        let w = cfg(&[]).unwrap().open_web_warning().unwrap();
         assert!(
             w.contains("WEB_PASSWORD") && w.contains("control the desktop"),
             "{w}"

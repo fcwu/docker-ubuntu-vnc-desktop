@@ -436,6 +436,8 @@ mod tests {
         let mut spec = programs::browser(&Config::from_lookup(|_| None).unwrap());
         spec.argv = vec!["/bin/true".into()];
         spec.user = None;
+        // The desktop user's home is /root, which CI runners cannot enter.
+        spec.directory = None;
         let b = Browser::with(port, Some(spec), Duration::from_millis(600));
         let t = std::time::Instant::now();
         let err = b.reach().await.unwrap_err();

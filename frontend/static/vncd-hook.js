@@ -5,7 +5,9 @@
 // 2. Syncs the clipboard with the desktop over vncd's /api/clipboard
 //    WebSocket instead of RFB cut text, which x11vnc limits to Latin-1.
 // 3. Adds a "Fit desktop to window" button to the control bar. A click
-//    makes the parent page resize the screen with /api/reset.
+//    makes the parent page resize the screen with /api/reset. A "Resize
+//    desktop with window" toggle in Settings, on by default, lets the
+//    parent page do that by itself whenever the window changes size.
 // 4. Uploads files dropped from the local file manager into the desktop
 //    user's home directory with /api/upload.
 // 5. Lets the browser's input method type into the desktop: noVNC's
@@ -221,7 +223,58 @@ function addResizeButton() {
   updateResizeButton();
 }
 
+// Shared with the parent page, which has the same origin.
+const AUTO_RESIZE_KEY = 'vncd.autoResize';
+let autoResizeToggle = null;
+
+function autoResizeOn() {
+  try {
+    return localStorage.getItem(AUTO_RESIZE_KEY) !== '0';
+  } catch (e) {
+    return true;
+  }
+}
+
+// Placed after noVNC's "Clip to window", styled like its other toggles.
+function addAutoResizeToggle() {
+  const clip = document.getElementById('noVNC_setting_view_clip');
+  const item = clip && clip.closest('li');
+  if (!item) return;
+  const li = document.createElement('li');
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.id = 'vncd_setting_auto_resize';
+  input.type = 'checkbox';
+  input.className = 'toggle';
+  input.checked = autoResizeOn();
+  input.addEventListener('change', () => {
+    try {
+      localStorage.setItem(AUTO_RESIZE_KEY, input.checked ? '1' : '0');
+    } catch (e) {
+      // storage blocked: the setting lasts until the page reloads
+    }
+    postToParent({ from: 'novnc', autoResize: input.checked });
+  });
+  label.append(input, ' ' + _('Resize desktop with window'));
+  li.append(label);
+  li.hidden = !embedded;
+  item.after(li);
+  autoResizeToggle = input;
+}
+
+// The screen size noVNC shows, read by the parent page.
+window.vncdScreenSize = () => {
+  const rfb = UI.rfb;
+  if (!rfb || current() !== 'connected' || !rfb._fbWidth) return null;
+  return { w: rfb._fbWidth, h: rfb._fbHeight };
+};
+
 function updateResizeButton() {
+  if (autoResizeToggle) {
+    autoResizeToggle.disabled = fixedResolution;
+    autoResizeToggle.parentElement.title = fixedResolution ?
+      _('The screen size is fixed by the RESOLUTION environment variable') : '';
+  }
   if (!resizeButton) return;
   resizeButton.classList.toggle('noVNC_hidden', !embedded);
   resizeButton.classList.toggle('vncd_disabled', fixedResolution);
@@ -255,6 +308,7 @@ window.addEventListener('message', (event) => {
 });
 
 addResizeButton();
+addAutoResizeToggle();
 
 // ---------------------------------------------------------------------------
 // File drop

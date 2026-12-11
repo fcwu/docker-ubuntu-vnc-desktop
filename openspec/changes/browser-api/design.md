@@ -13,7 +13,7 @@
 
 **Non-Goals:**
 - Browser tools inside `/api/mcp` (decided: use Playwright MCP).
-- The accessibility tree of desktop programs (next change) and the agent skill (the change after).
+- The accessibility tree of desktop programs (decided against: terminal commands cover most desktop work). The agent skill comes in a later change.
 - A separate browser profile for agents, or headless browsers.
 - Firefox or other browsers.
 

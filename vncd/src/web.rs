@@ -557,7 +557,7 @@ fn origin_host(origin: &str) -> Option<&str> {
     Some(rest.split('/').next().unwrap_or(rest))
 }
 
-/// Gate for the agent endpoints: off unless `AGENT_API`, and closed to
+/// Gate for the agent endpoints: off when `AGENT_API` is false, and closed to
 /// requests from other sites.
 async fn agent_guard(State(ctx): State<Ctx>, req: Request, next: Next) -> Response {
     if !ctx.state.cfg.agent_api {
@@ -1436,7 +1436,7 @@ mod tests {
     async fn browser_api_refusals() {
         let (port, seen) = fake_devtools().await;
         let version = || Request::builder().uri("/api/browser/json/version");
-        let (off, _d1) = browser_app(&[("WEB_PASSWORD", "pw")], port);
+        let (off, _d1) = browser_app(&[("AGENT_API", "false"), ("WEB_PASSWORD", "pw")], port);
         let req = version().header(header::AUTHORIZATION, "Bearer pw");
         assert_eq!(call(&off, req, "").await.0, StatusCode::NOT_FOUND);
         let (on, _d2) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
@@ -2045,8 +2045,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_api_is_off_by_default() {
-        let (svc, _, _d) = agent_setup(&[]);
+    async fn agent_api_can_be_turned_off() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "false")]);
         for (m, p) in [
             ("GET", "/api/screenshot"),
             ("GET", "/api/windows"),
@@ -2192,9 +2192,12 @@ mod tests {
 
     #[tokio::test]
     async fn type_api() {
-        // Served without AGENT_API, behind the password and URL root.
-        let (svc, agent, _d) =
-            agent_setup(&[("HTTP_PASSWORD", "pw"), ("RELATIVE_URL_ROOT", "approot")]);
+        // Served with the agent API off, behind the password and URL root.
+        let (svc, agent, _d) = agent_setup(&[
+            ("AGENT_API", "false"),
+            ("HTTP_PASSWORD", "pw"),
+            ("RELATIVE_URL_ROOT", "approot"),
+        ]);
         let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
         let auth = format!("Basic {enc}");
         let auth = ("authorization", auth.as_str());

@@ -6,7 +6,7 @@ English | [繁體中文](README.zh-TW.md)
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet is a Docker image with an Ubuntu or Debian desktop that a person uses in the browser while an AI agent drives it through an HTTP API or MCP; set `AGENT_API=true` for the agent. The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
+DeskDuet is a Docker image with an Ubuntu or Debian desktop that a person uses in the browser while an AI agent drives it through an HTTP API or MCP. The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
 
 DeskDuet was called `docker-ubuntu-vnc-desktop` until 6.x. Those images stay at `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` and get no updates; pull `ghcr.io/fcwu/deskduet` instead.
 
@@ -72,13 +72,13 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 
 ## Features
 
-- **Video and sound** in the browser with `labwc`, or `gnome` on Ubuntu 26.04, over WebRTC. Sound starts off: click the speaker button in the toolbar after each page load. See [Wayland desktops](#wayland-desktops-video-and-sound). The X11 images show the VNC picture only.
-- **Agent API and MCP** for AI agents: screenshots, mouse, keyboard and the window list; see [Agent API and MCP](#agent-api-and-mcp).
-- **Screen size follows the browser window.** Half a second after you stop resizing, the desktop takes the new size; open windows stay and the connection is kept. Turn off **Resize desktop with window** in the toolbar's Settings to keep the size, then use the **Fit desktop to window** button or open `/resize` to fit once. With several viewers and the setting on, the last window to change size wins. `RESOLUTION=1920x1080` fixes the size and disables both.
-- **Copy files into the desktop** by dragging them from your file manager onto the desktop. They land in the desktop user's home directory, a taken name becomes `name (1).ext`, and the status bar shows the progress. Scripts can post a file: `curl -H 'Content-Type: application/octet-stream' --data-binary @report.pdf 'http://127.0.0.1:6080/api/upload?name=report.pdf'`.
-- **Type Chinese, Japanese and Korean** with your own computer's input method: the candidate window appears next to the pointer and the chosen text goes into the focused desktop window. The desktop needs no input method of its own.
-- **Clipboard** in both directions, with any Unicode text. Automatic sync needs HTTPS or `http://localhost`; otherwise use the clipboard button in the toolbar.
-- **Chromium** on every image. Ubuntu's own `chromium` package installs a snap, which does not run in a container, so Ubuntu images take the deb build from the [xtradeb PPA](https://launchpad.net/~xtradeb/+archive/ubuntu/apps).
+- **Video and sound** over WebRTC on `labwc` and Ubuntu 26.04 `gnome`; see [Wayland desktops](#wayland-desktops-video-and-sound).
+- **Agent API and MCP**: screenshots, mouse, keyboard, windows and the browser; see [Agent API and MCP](#agent-api-and-mcp).
+- **Screen size follows the browser window**, or stays fixed with `RESOLUTION=1920x1080`.
+- **Drag files onto the desktop** to copy them into the user's home directory.
+- **Type Chinese, Japanese and Korean** with your own computer's input method.
+- **Clipboard** in both directions; automatic sync needs HTTPS or `localhost`.
+- **Chromium** on every image.
 - **HTTPS and sub-paths** through a reverse proxy; see [Running behind a reverse proxy](#running-behind-a-reverse-proxy).
 - **Extra programs** started and restarted with the desktop; see [Extra programs](#extra-programs).
 
@@ -105,7 +105,7 @@ docker run -p 6080:80 \
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
-| `AGENT_API` | `false` | `true` serves screenshots, input, the MCP endpoint and Chromium's DevTools protocol for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `AGENT_API` | `true` | `false` turns off the screenshot, input, MCP and browser endpoints for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
 | `WEBRTC_PORT` | `8443` | Wayland only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
 | `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops](#wayland-desktops-video-and-sound) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
@@ -114,13 +114,9 @@ docker run -p 6080:80 \
 
 ### Passwords
 
-`WEB_PASSWORD` guards the page, the VNC WebSocket and every `/api/` path. The browser shows a DeskDuet login page; after the password the desktop opens with no other prompt. The session lasts until it is unused for 7 days, until "Log out" in the toolbar settings, or until the container restarts.
+`WEB_PASSWORD` guards the page, the VNC WebSocket and every `/api/` path. Browsers get a login page; scripts and agents send `Authorization: Bearer <password>`. Without it, anyone who reaches the port controls the desktop.
 
-- Scripts and agents send the password itself: `Authorization: Bearer <password>`. HTTP basic authentication with any user name also works, e.g. `curl -u x:<password>`.
-- After a wrong password the answer waits 1 second. After 10 wrong passwords within 15 minutes from one address, that address gets `429 Too Many Requests` until the 15 minutes are over. Behind a reverse proxy every client has the proxy's address, so one client guessing locks out the others for that time.
-- Without `WEB_PASSWORD`, anyone who reaches the port can use the desktop, and `vncd` logs a warning at start.
-
-`VNC_PASSWORD` is only for VNC viewers that connect to port 5900, which is not published unless you add `-p 5900:5900`. VNC authentication uses only the first 8 characters and old DES encryption, so keep port 5900 unpublished or bind it to localhost (`-p 127.0.0.1:5900:5900`) and reach it over SSH. The web client never asks for `VNC_PASSWORD`: `vncd` logs in to the VNC server itself.
+`VNC_PASSWORD` is for VNC viewers on port 5900 only. VNC uses just its first 8 characters with weak encryption, so keep port 5900 unpublished or bound to `127.0.0.1`.
 
 ## Wayland desktops: video and sound
 
@@ -214,10 +210,10 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 
 ## Agent API and MCP
 
-With `AGENT_API=true` the container is a desktop for AI agents: they can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image.
+AI agents can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image.
 
 ```shell
-docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \
+docker run -p 6080:80 -e WEB_PASSWORD=secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
@@ -250,11 +246,11 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 
 - Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
 - Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
-- The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused.
+- The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused. Set `AGENT_API=false` to turn the agent API off.
 
 ### Browser API
 
-With `AGENT_API=true` the Chromium on the desktop also speaks the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP), at `/api/browser` on the web port. Browser tools such as Playwright then work with page structure and element references instead of pixels, in the same window the person watches.
+The Chromium on the desktop also speaks the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP), at `/api/browser` on the web port. Browser tools such as Playwright then work with page structure and element references instead of pixels, in the same window the person watches.
 
 Add [Playwright MCP](https://github.com/microsoft/playwright-mcp) next to the desktop's own MCP server:
 

@@ -208,7 +208,11 @@ docker run -p 6080:80 -e USER=doro -v ${PWD}/clock.conf:/etc/supervisor/conf.d/c
 
 ## Agent API 與 MCP
 
-設 `AGENT_API=true` 後，容器就是給 AI agent 用的桌面：可以透過 HTTP 或 [MCP](https://modelcontextprotocol.io) 截圖、點擊、打字、列出視窗，不需要 VNC client，image 裡也不用 `xdotool`。支援 [Agent Skills](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) 的 agent 可以載入 [skills/deskduet](skills/deskduet/SKILL.md)，裡面寫了怎麼啟動、連線和跟人共用桌面。
+設 `AGENT_API=true` 後，容器就是給 AI agent 用的桌面：可以透過 HTTP 或 [MCP](https://modelcontextprotocol.io) 截圖、點擊、打字、列出視窗，不需要 VNC client，image 裡也不用 `xdotool`。支援 [Agent Skills](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) 的 agent 可以載入 [skills/deskduet](skills/deskduet/SKILL.md)，裡面寫了怎麼啟動、連線和跟人共用桌面。用 [skills](https://github.com/vercel-labs/skills) CLI 安裝：
+
+```shell
+npx skills add fcwu/deskduet --skill deskduet
+```
 
 ```shell
 docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \

@@ -214,7 +214,11 @@ To run a command once when the desktop starts, put a `.desktop` file in `~/.conf
 
 ## Agent API and MCP
 
-With `AGENT_API=true` the container is a desktop for AI agents: they can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image. Agents that read [Agent Skills](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) can load [skills/deskduet](skills/deskduet/SKILL.md), which tells them how to start, connect to and share a desktop.
+With `AGENT_API=true` the container is a desktop for AI agents: they can take screenshots, click, type and list windows over HTTP or [MCP](https://modelcontextprotocol.io), with no VNC client and no `xdotool` in the image. Agents that read [Agent Skills](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) can load [skills/deskduet](skills/deskduet/SKILL.md), which tells them how to start, connect to and share a desktop. Install it with the [skills](https://github.com/vercel-labs/skills) CLI:
+
+```shell
+npx skills add fcwu/deskduet --skill deskduet
+```
 
 ```shell
 docker run -p 6080:80 -e AGENT_API=true -e WEB_PASSWORD=secret \

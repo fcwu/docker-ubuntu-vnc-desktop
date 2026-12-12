@@ -247,6 +247,16 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http:
 - `wait` 省下反覆截圖。`{"until": "change"}` 在畫面跟上一張截圖不同時立刻回來；加 `"since": "now"` 或還沒截過圖時，改跟呼叫當下的畫面比。`{"until": "idle", "idle_ms": 1000}` 在畫面靜止這麼久之後回來，例如網頁載入完。兩者最多等到 `timeout_ms`，預設 10000，上限 60000。`region`（`x`、`y`、`width`、`height`）只看畫面的一部分，例如進度條。回應有 `timed_out` 和 `changed`，只有 `"screenshot": true` 才附截圖，可用 `max_width`/`max_height` 縮小。游標閃爍或面板時鐘不算變化，整個畫面上只多打一個字也不算：要看這種變化，就用 `region` 框住輸入欄。變化由顯示伺服器通知，畫面不動時等待不耗資源。
 - Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。設 `AGENT_API=false` 可以關掉 agent API。
 
+MCP 也有執行指令、讀寫檔案和剪貼簿的工具，agent 不必在終端機裡打字再從截圖讀結果：
+
+- `exec`（`command`、`timeout_ms`，預設 30000，最多 600000）：以桌面使用者身分在他的家目錄用 `sh -c` 執行，帶著桌面的 `DISPLAY` 或 `WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR` 和 session bus，所以 `xdotool`、`wlr-randr`、`notify-send` 都碰得到桌面。回傳 exit code、stdout 和 stderr，各自超過 64 KiB 的部分會截掉並註明。逾時會砍掉整個 process group。留在背景的程式不會等它的輸出：開視窗請用 `mousepad >/dev/null 2>&1 &`。
+- `read_file`（`path`、`encoding`）和 `write_file`（`path`、`content`、`encoding`）：桌面使用者家目錄裡的檔案，最大 8 MiB。相對路徑從家目錄算起。`encoding` 是 `text`（UTF-8，預設）或給二進位檔用的 `base64`。家目錄以外的路徑會被拒絕，透過 symlink 也一樣。寫出的檔案屬於桌面使用者，缺少的目錄會自動建立。
+- `clipboard_get` 和 `clipboard_set`（`text`）：以文字讀寫桌面剪貼簿，每個桌面版本都支援。這裡設定的文字也會送到正在看桌面的瀏覽器。
+
+`exec` 能做的事跟桌面自己的終端機一樣。`AGENT_API=false` 會連同其他 agent API 一起關掉這些工具。
+
+使用者暫停 agent 時，`exec`、`write_file`、`clipboard_set` 會跟輸入工具一樣收到「Paused by the user」錯誤；`read_file` 和 `clipboard_get` 照常可用。
+
 ### 看著 agent 操作、隨時暫停
 
 Agent 操作時，網頁會畫出它的游標，標著「Agent」，點擊的位置會有一圈漣漪，dock 會顯示「Agent working」和最後一個動作。輸入的文字只顯示字數，不顯示內容。

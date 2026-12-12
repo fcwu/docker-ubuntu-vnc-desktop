@@ -212,7 +212,7 @@ impl Bridge {
             }
             loop {
                 match changes.try_recv() {
-                    Ok(c) if matches!(c.origin, Origin::Browser(_)) => self.own(c.text)?,
+                    Ok(c) if c.origin.is_remote() => self.own(c.text)?,
                     Ok(_) => {}
                     Err(TryRecvError::Lagged(_)) => self.own(self.hub.current())?,
                     Err(TryRecvError::Empty) => break,

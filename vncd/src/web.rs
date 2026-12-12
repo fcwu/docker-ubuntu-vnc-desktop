@@ -830,7 +830,7 @@ async fn api_windows(State(ctx): State<Ctx>) -> Response {
 }
 
 async fn api_mcp(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
-    match mcp::handle(ctx.state.agent.clone(), ctx.state.as_ref(), &body).await {
+    match mcp::handle(ctx.state.clone(), &body).await {
         Some(reply) => Json(reply).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -2544,7 +2544,12 @@ mod tests {
                 "key",
                 "type",
                 "list_windows",
-                "wait"
+                "wait",
+                "exec",
+                "read_file",
+                "write_file",
+                "clipboard_get",
+                "clipboard_set"
             ]
         );
 

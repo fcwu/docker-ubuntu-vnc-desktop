@@ -253,6 +253,16 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http:
 - `wait` saves screenshots in a loop. `{"until": "change"}` returns as soon as the screen differs from the last screenshot, or from the screen when the call starts with `"since": "now"` or when there was no screenshot yet. `{"until": "idle", "idle_ms": 1000}` returns once the screen has not changed for that long, e.g. after a page load. Both stop at `timeout_ms`, 10000 by default and 60000 at most. `region` (`x`, `y`, `width`, `height`) watches part of the screen, such as a progress bar. The answer has `timed_out` and `changed`, and a screenshot only with `"screenshot": true`, scaled with `max_width`/`max_height`. A blinking cursor or the panel clock does not count as a change, and neither does a single typed character on the whole screen: watch a `region` around the field for that. Changes come from the display server, so a wait costs nothing while the screen is still.
 - The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused. Set `AGENT_API=false` to turn the agent API off.
 
+MCP also has tools for commands, files and the clipboard, so an agent does not have to type into a terminal and read the answer from a screenshot:
+
+- `exec` (`command`, `timeout_ms`, default 30000, at most 600000): runs `sh -c` as the desktop user in their home, with the desktop's `DISPLAY` or `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and session bus, so `xdotool`, `wlr-randr` or `notify-send` reach the desktop. Returns the exit code, stdout and stderr, each cut after 64 KiB with a note. On timeout the whole process group is killed. Output of programs left in the background is not waited for: start a window with `mousepad >/dev/null 2>&1 &`.
+- `read_file` (`path`, `encoding`) and `write_file` (`path`, `content`, `encoding`): a file in the desktop user's home, up to 8 MiB. A relative path starts at the home. `encoding` is `text` (UTF-8, the default) or `base64` for binary files. Paths outside the home are refused, also through symlinks. Written files belong to the desktop user, and missing directories are created.
+- `clipboard_get` and `clipboard_set` (`text`): the desktop clipboard as text, in every flavor. Text set here is also offered to the browsers that show the desktop.
+
+`exec` can do what the desktop's own terminal can do. `AGENT_API=false` turns these tools off with the rest of the agent API.
+
+While the user has paused the agent, `exec`, `write_file` and `clipboard_set` get the same "Paused by the user" error as the input tools; `read_file` and `clipboard_get` keep working.
+
 ### Watch and pause the agent
 
 While an agent acts, the page draws its pointer with an "Agent" label and a ripple where it clicks, and the dock shows "Agent working" with the last action. Typed text shows as a count of characters, never as the text.

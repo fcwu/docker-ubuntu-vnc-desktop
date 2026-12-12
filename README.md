@@ -6,7 +6,11 @@ English | [繁體中文](README.zh-TW.md)
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet is a Docker image with an Ubuntu or Debian desktop that a person uses in the browser while an AI agent drives it through an HTTP API or MCP. The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
+DeskDuet puts an Ubuntu or Debian desktop in a Docker container and opens it in your browser. Look in whenever you like: the Wayland desktops stream video and sound, and you can take the mouse at any moment.
+
+Your AI agent works on the same desktop at the same time, through MCP or an HTTP API: screenshots, mouse, keyboard, and the browser through the DevTools protocol. You see every click it makes.
+
+The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
 
 DeskDuet was called `docker-ubuntu-vnc-desktop` until 6.x. Those images stay at `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` and get no updates; pull `ghcr.io/fcwu/deskduet` instead.
 

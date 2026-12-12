@@ -5,6 +5,10 @@
 // the handle, or a tap on it, brings it back, and the pin keeps it shown. Each control
 // clicks noVNC's own button (or the ones vncd-hook.js adds) or changes
 // noVNC's own settings input, so noVNC keeps its behavior and storage.
+//
+// It also shows what an agent does: its pointer and a ripple where it
+// clicks, "Agent working" with the last action, and "Pause agent" /
+// "Resume", all from vncd's /api/state long poll.
 import UI from './novnc/app/ui.js';
 import _ from './novnc/app/localization.js';
 
@@ -13,6 +17,12 @@ const HIDE_AFTER_MS = 2000;
 const HOVER_PAD = 12;
 const NOTICE_MS = 15000;
 const PIN_KEY = 'vncd.dockPinned';
+const TAKE_OVER_KEY = 'vncd.agentTakeOver';
+// The agent counts as working this long after its last action.
+const WORKING_MS = 10000;
+// The person's input pauses an agent that acted this recently.
+const TAKE_OVER_MS = 30000;
+const STATE_RETRY_MS = 2000;
 
 const css = `
 #noVNC_control_bar_anchor { display: none !important; }
@@ -83,6 +93,27 @@ const css = `
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   font: 13px Ubuntu, "Noto Sans", system-ui, sans-serif; color: #e8e8ea; }
 #vncd_dock_notice[hidden] { display: none; }
+#vncd_dock .vncd_dock_dot.vncd_agent { background: #e95420; animation: vncd_agent_pulse 1.2s ease-in-out infinite; }
+#vncd_dock .vncd_dock_dot.vncd_paused { background: #f5b942; box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.2); }
+@keyframes vncd_agent_pulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(233, 84, 32, 0.35); }
+  50% { box-shadow: 0 0 0 5px rgba(233, 84, 32, 0.1); } }
+/* A fixed width keeps "Pause agent" in place while the text changes. */
+#vncd_dock .vncd_dock_agent_text { width: 230px; overflow: hidden; text-overflow: ellipsis; }
+#vncd_dock .vncd_dock_pill { flex: none; padding: 4px 10px; border-radius: 8px; border: 0; cursor: pointer;
+  background: rgba(255, 255, 255, 0.12); font-size: 12px; font-weight: 500; }
+#vncd_dock .vncd_dock_pill:hover { background: rgba(255, 255, 255, 0.2); }
+#vncd_dock .vncd_dock_pill.vncd_accent { background: #e95420; color: #fff; }
+#vncd_agent_layer { position: fixed; inset: 0; pointer-events: none; z-index: 50; overflow: hidden; }
+#vncd_agent_pointer { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 0.3s, transform 0.2s ease-out;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6)); }
+#vncd_agent_pointer.vncd_on { opacity: 1; }
+#vncd_agent_pointer svg { display: block; width: 22px; height: 22px; }
+#vncd_agent_pointer span { position: absolute; left: 18px; top: 18px; padding: 1px 6px; border-radius: 6px;
+  background: #e95420; color: #fff; font: 600 11px/16px Ubuntu, "Noto Sans", system-ui, sans-serif;
+  white-space: nowrap; }
+.vncd_agent_ripple { position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
+  border: 3px solid #e95420; box-sizing: border-box; animation: vncd_agent_ripple 0.6s ease-out forwards; }
+@keyframes vncd_agent_ripple { from { transform: scale(0.2); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
 #vncd_dock_notice button { appearance: none; background: none; border: 0; padding: 0; font: inherit;
   color: #ff8a5c; font-weight: 500; cursor: pointer; }
 `;
@@ -121,6 +152,10 @@ wrap.innerHTML = `
   <div id="vncd_dock_handle" role="button" aria-label="${esc(_('Show toolbar'))}"></div>
   <div id="vncd_dock" role="toolbar">
     <div class="vncd_dock_status"><span class="vncd_dock_dot"></span><span class="vncd_dock_text"></span></div>
+    <div class="vncd_dock_status vncd_dock_agent" hidden>
+      <span class="vncd_dock_dot"></span><span class="vncd_dock_agent_text"></span>
+      <button class="vncd_dock_pill" data-action="agentPause">${esc(_('Pause agent'))}</button>
+    </div>
     <div class="vncd_dock_sep"></div>
     ${button('sound', 'mute', _('Turn sound on'))}
     ${button('keyboard', 'keyboard', _('Show keyboard'))}
@@ -168,6 +203,11 @@ wrap.innerHTML = `
       <div>${esc(_('View only'))}</div>
       <button class="vncd_dock_sw" data-setting="noVNC_setting_view_only"></button>
     </div>
+    <h3>${esc(_('Agent'))}</h3>
+    <div class="vncd_dock_row">
+      <div>${esc(_('Pause agent when I take over'))}<small>${esc(_('Moving the mouse or typing on the desktop pauses a working agent'))}</small></div>
+      <button class="vncd_dock_sw" data-local="takeOver"></button>
+    </div>
     <div class="vncd_dock_row" data-row="logout" hidden>
       <button class="vncd_dock_danger" data-action="logout">${esc(_('Log out'))}</button>
     </div>
@@ -182,6 +222,16 @@ notice.innerHTML = `${svg('mute')}<span>${esc(_('Sound is off'))}</span>` +
   `<button data-action="sound">${esc(_('Turn sound on'))}</button>`;
 document.body.appendChild(notice);
 
+// The agent's pointer and click ripples, over the desktop and under the dock.
+const layer = document.createElement('div');
+layer.id = 'vncd_agent_layer';
+layer.innerHTML = '<div id="vncd_agent_pointer"><svg viewBox="0 0 22 22" aria-hidden="true">' +
+  '<path d="M2 2 L2 18 L6.5 13.8 L9.6 20.4 L12.4 19.1 L9.4 12.6 L15.5 12.6 Z" fill="#e95420" ' +
+  'stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>' +
+  `<span>${esc(_('Agent'))}</span></div>`;
+document.body.appendChild(layer);
+const agentPointer = layer.firstChild;
+
 const dock = $('vncd_dock');
 const handle = $('vncd_dock_handle');
 const control = (action) => dock.querySelector(`[data-action="${action}"]`);
@@ -194,6 +244,15 @@ function readPinned() {
   }
 }
 let pinned = readPinned();
+
+function readTakeOver() {
+  try {
+    return localStorage.getItem(TAKE_OVER_KEY) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+let takeOver = readTakeOver();
 let openPop = null;
 
 // ---------------------------------------------------------------------------
@@ -239,8 +298,10 @@ function overHandle(x, y) {
   return inside(handle, x, y, 0);
 }
 
+// The dock stays out while an agent works or is paused: it is the agent's
+// status and the way to stop it.
 function mayHide() {
-  return !pinned && !openPop && connected();
+  return !pinned && !openPop && connected() && !agentWorking() && !agent.paused;
 }
 
 function scheduleHide() {
@@ -331,6 +392,7 @@ const actions = {
     else scheduleHide();
     sync();
   },
+  agentPause: () => setAgentPaused(!agent.paused),
   logout: async () => {
     closePops();
     try {
@@ -351,13 +413,130 @@ function apiUrl(name, search) {
   return url.toString();
 }
 
-// "Log out" only makes sense when a web password guards the page.
-fetch(apiUrl('state', 'id=-1'), { credentials: 'same-origin', cache: 'no-store' })
-  .then((res) => res.json())
-  .then((st) => {
-    if (st.data.config.webPassword) wrap.querySelector('[data-row=logout]').hidden = false;
-  })
-  .catch(() => {});
+// ---------------------------------------------------------------------------
+// The agent: what it did last, its pointer, pause and resume
+
+// resumedSeq: the last action before a resume; take over waits for a newer one.
+const agent = { seq: 0, text: '', x: null, y: null, at: 0, paused: false, pausing: false, resumedSeq: 0 };
+
+function agentWorking() {
+  return agent.seq > 0 && performance.now() - agent.at < WORKING_MS;
+}
+
+// Screen pixels to page pixels, through noVNC's scaling and viewport.
+function toPage(x, y) {
+  const rfb = UI.rfb;
+  const canvas = rfb && rfb._canvas;
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const r = canvas.getBoundingClientRect();
+  const vp = (rfb._display && rfb._display._viewportLoc) || { x: 0, y: 0 };
+  return {
+    x: r.left + (x - vp.x) * r.width / canvas.width,
+    y: r.top + (y - vp.y) * r.height / canvas.height,
+  };
+}
+
+function ripple(x, y) {
+  const p = toPage(x, y);
+  if (!p) return;
+  const r = document.createElement('div');
+  r.className = 'vncd_agent_ripple';
+  r.style.left = p.x + 'px';
+  r.style.top = p.y + 'px';
+  r.addEventListener('animationend', () => r.remove());
+  layer.appendChild(r);
+}
+
+function syncAgent() {
+  const working = agentWorking();
+  const box = dock.querySelector('.vncd_dock_agent');
+  box.hidden = !agent.seq && !agent.paused;
+  const dot = box.querySelector('.vncd_dock_dot');
+  dot.classList.toggle('vncd_agent', working && !agent.paused);
+  dot.classList.toggle('vncd_paused', agent.paused);
+  const text = agent.paused ? _('Agent paused') :
+    working ? `${_('Agent working')} · ${agent.text}` : _('Agent idle');
+  const label = box.querySelector('.vncd_dock_agent_text');
+  if (label.textContent !== text) label.textContent = text;
+  label.title = agent.text;
+  const b = box.querySelector('[data-action=agentPause]');
+  const tip = agent.paused ? _('Resume') : _('Pause agent');
+  if (b.textContent !== tip) b.textContent = tip;
+  b.classList.toggle('vncd_accent', agent.paused);
+  if (working || agent.paused) show();
+
+  const p = (working || agent.paused) && agent.x !== null ? toPage(agent.x, agent.y) : null;
+  agentPointer.classList.toggle('vncd_on', !!p && connected());
+  if (p) agentPointer.style.transform = `translate(${p.x - 2}px, ${p.y - 2}px)`;
+}
+
+let stateSeen = false;
+
+function onState(d) {
+  if (d.config.webPassword) wrap.querySelector('[data-row=logout]').hidden = false;
+  if (!agent.pausing) {
+    if (agent.paused && !d.agentPaused) agent.resumedSeq = agent.seq;
+    agent.paused = !!d.agentPaused;
+  }
+  const a = d.agentAction;
+  if (a && a.seq !== agent.seq) {
+    Object.assign(agent, { seq: a.seq, text: a.text, x: a.x, y: a.y, at: performance.now() - a.agoMs });
+    // Actions from before the page loaded are not replayed.
+    if (stateSeen && a.click && a.x !== null) ripple(a.x, a.y);
+  }
+  stateSeen = true;
+  syncAgent();
+}
+
+async function pollState() {
+  let id = -1;
+  for (;;) {
+    try {
+      const res = await fetch(apiUrl('state', 'id=' + id), { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const st = await res.json();
+      // A restarted vncd counts ids from the start again.
+      id = st.data.id;
+      onState(st.data);
+    } catch (e) {
+      id = -1;
+      await new Promise((r) => setTimeout(r, STATE_RETRY_MS));
+    }
+  }
+}
+pollState();
+
+async function setAgentPaused(paused) {
+  agent.pausing = true;
+  try {
+    const res = await fetch(apiUrl('agent/pause'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: paused }),
+    });
+    if (res.ok) agent.paused = !!(await res.json()).data.agentPaused;
+    if (!agent.paused) agent.resumedSeq = agent.seq;
+  } catch (e) {
+    // the next state shows what the server has
+  } finally {
+    agent.pausing = false;
+    syncAgent();
+  }
+}
+
+// Take over: the person's own input on the desktop pauses an agent that is
+// acting, when the setting is on. Agent input does not raise page events.
+function personActed(e) {
+  if (!takeOver || !e.isTrusted || agent.paused || agent.pausing) return;
+  if (agent.seq <= agent.resumedSeq || performance.now() - agent.at > TAKE_OVER_MS) return;
+  if (!connected() || UI.rfb.viewOnly) return;
+  if (wrap.contains(e.target) || notice.contains(e.target)) return;
+  if (e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+  setAgentPaused(true);
+}
+['pointermove', 'pointerdown', 'wheel', 'keydown'].forEach((t) =>
+  document.addEventListener(t, personActed, { capture: true, passive: true }));
 
 // Keep keyboard focus on the desktop: buttons do not take it.
 wrap.addEventListener('mousedown', (e) => {
@@ -386,6 +565,16 @@ wrap.querySelector('textarea').addEventListener('input', (e) => {
   if (!text) return;
   text.value = e.target.value;
   text.dispatchEvent(new Event('change'));
+});
+
+wrap.querySelector('[data-local=takeOver]').addEventListener('click', () => {
+  takeOver = !takeOver;
+  try {
+    localStorage.setItem(TAKE_OVER_KEY, takeOver ? '1' : '0');
+  } catch (e) {
+    // storage blocked: the setting lasts until the page reloads
+  }
+  syncSettings();
 });
 
 wrap.querySelectorAll('.vncd_dock_sw[data-setting]').forEach((sw) => sw.addEventListener('click', () => {
@@ -484,9 +673,11 @@ function sync() {
   });
 
   if (openPop === 'settings') syncSettings();
+  syncAgent();
 }
 
 function syncSettings() {
+  wrap.querySelector('[data-local=takeOver]').classList.toggle('vncd_on', takeOver);
   const auto = $('vncd_setting_auto_resize');
   const row = wrap.querySelector('[data-row="auto_resize"]');
   row.hidden = !auto || auto.closest('li').hidden;

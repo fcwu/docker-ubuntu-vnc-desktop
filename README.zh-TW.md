@@ -245,6 +245,14 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
 - Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。設 `AGENT_API=false` 可以關掉 agent API。
 
+### 看著 agent 操作、隨時暫停
+
+Agent 操作時，網頁會畫出它的游標，標著「Agent」，點擊的位置會有一圈漣漪，dock 會顯示「Agent working」和最後一個動作。輸入的文字只顯示字數，不顯示內容。
+
+按 dock 上的「Pause agent」可以暫停所有 agent，不必關掉它們的 session。暫停期間，`/api/input`、`/api/type` 和 MCP 的輸入工具都會回 `423 Locked` 和「Paused by the user」；MCP client 會收到模型讀得懂的工具錯誤。截圖和視窗清單照常運作，agent 可以看到你做了什麼。按「Resume」讓它繼續。想要一動手就暫停，可以在 dock 設定打開「Pause agent when I take over」：在桌面上移動滑鼠、點擊、捲動或打字，會暫停 30 秒內有動作的 agent。
+
+`GET /api/state` 會回報 `agentPaused`，最後一個動作放在 `agentAction`。Script 可以用 `POST /api/agent/pause` 送 `{"paused": true}` 來暫停。Browser API 不受暫停影響。
+
 ### Browser API
 
 桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。有三種用法：

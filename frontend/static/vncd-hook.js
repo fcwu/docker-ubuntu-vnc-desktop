@@ -540,7 +540,8 @@ async function typeText(text) {
   try {
     const res = await fetch(typeURL(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // Marks the person's own typing, which a paused agent does not stop.
+      headers: { 'Content-Type': 'application/json', 'X-Vncd-Client': 'page' },
       body: JSON.stringify({ text: text }),
     });
     if (!res.ok) console.warn('vncd: typing failed:', res.status, await res.text());

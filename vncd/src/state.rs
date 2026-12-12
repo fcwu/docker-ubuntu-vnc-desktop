@@ -9,7 +9,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::agent::Agent;
+use crate::activity::{Activity, AgentAction};
+use crate::agent::{Action, Agent};
 use crate::clipboard::ClipboardHub;
 use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
@@ -148,6 +149,8 @@ pub struct AppState {
     restart_lock: tokio::sync::Mutex<()>,
     /// When `/websockify` last forwarded bytes from a VNC client.
     vnc_input: Mutex<Option<tokio::time::Instant>>,
+    /// The agents' last action and the person's pause.
+    activity: Activity,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -162,11 +165,15 @@ pub struct StateConfig {
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct StateData {
     pub id: u64,
     pub width: u32,
     pub height: u32,
     pub config: StateConfig,
+    /// The person paused the agents.
+    pub agent_paused: bool,
+    pub agent_action: Option<AgentAction>,
 }
 
 pub enum ResetOutcome {
@@ -205,6 +212,7 @@ impl AppState {
             size_lost: AtomicBool::new(false),
             restart_lock: tokio::sync::Mutex::new(()),
             vnc_input: Mutex::new(None),
+            activity: Activity::default(),
         })
     }
 
@@ -294,6 +302,8 @@ impl AppState {
                 webrtc_available: self.webrtc().is_some(),
                 web_password: self.cfg.web_password.is_some(),
             },
+            agent_paused: self.activity.paused(),
+            agent_action: self.activity.last(),
         }
     }
 
@@ -340,6 +350,26 @@ impl AppState {
 
     pub fn resolution(&self) -> Resolution {
         *self.resolution.lock().unwrap()
+    }
+
+    /// Pause or resume every agent's input.
+    pub fn set_agent_paused(&self, paused: bool) {
+        if self.activity.set_paused(paused) {
+            info!("agent input {}", if paused { "paused" } else { "resumed" });
+            self.notify();
+        }
+    }
+}
+
+impl crate::mcp::InputGate for AppState {
+    fn paused(&self) -> bool {
+        self.activity.paused()
+    }
+
+    fn acted(&self, actions: &[Action]) {
+        if self.activity.record(actions) {
+            self.notify();
+        }
     }
 }
 

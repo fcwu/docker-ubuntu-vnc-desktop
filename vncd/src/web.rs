@@ -830,7 +830,7 @@ async fn api_windows(State(ctx): State<Ctx>) -> Response {
 }
 
 async fn api_mcp(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
-    match mcp::handle(ctx.state.agent.clone(), ctx.state.as_ref(), &body).await {
+    match mcp::handle(ctx.state.clone(), &body).await {
         Some(reply) => Json(reply).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -2544,7 +2544,12 @@ mod tests {
                 "key",
                 "type",
                 "list_windows",
-                "wait"
+                "wait",
+                "exec",
+                "read_file",
+                "write_file",
+                "clipboard_get",
+                "clipboard_set"
             ]
         );
 
@@ -2734,6 +2739,61 @@ mod tests {
             state_data(&svc).await["agentAction"]["text"],
             "Pressed ctrl+l"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agent_pause_covers_exec_files_and_clipboard() {
+        crate::procs::become_subreaper();
+        crate::procs::start_reaper().unwrap();
+        // The desktop user's home is a temporary directory, so the test
+        // needs no access to /root and runs without root.
+        let home = tempfile::tempdir().unwrap();
+        let (state, fake, _d) = setup(&[("AGENT_API", "true")]);
+        let mut cfg = state.cfg.clone();
+        cfg.home = home.path().to_path_buf();
+        let state = AppState::with_agent(cfg, fake, Arc::new(FakeAgent::default()));
+        let auth = web_auth(&state.cfg);
+        let svc = app(state, auth);
+        let marker = home.path().join("ran");
+        let touch = json!({"command": format!("touch {}", marker.display())});
+        let pause = |on: bool| {
+            let svc = svc.clone();
+            async move {
+                let body = format!(r#"{{"paused":{on}}}"#);
+                send(&svc, "POST", "/api/agent/pause", &[JSON], &body)
+                    .await
+                    .0
+            }
+        };
+        let text = |r: &serde_json::Value| r["content"][0]["text"].as_str().unwrap().to_string();
+
+        mcp_call(&svc, "clipboard_set", json!({"text": "before"})).await;
+        assert_eq!(pause(true).await, StatusCode::OK);
+        for (name, args) in [
+            ("exec", touch.clone()),
+            (
+                "write_file",
+                json!({"path": "vncd-paused-test", "content": "x"}),
+            ),
+            ("clipboard_set", json!({"text": "while paused"})),
+        ] {
+            let r = mcp_call(&svc, name, args).await;
+            assert_eq!(r["isError"], true, "{name}");
+            assert!(text(&r).starts_with("Paused by the user"), "{name}");
+        }
+        assert!(!marker.exists(), "exec ran while paused");
+        // Reads keep working.
+        let r = mcp_call(&svc, "clipboard_get", json!({})).await;
+        assert_eq!(text(&r), "before");
+        assert!(!home.path().join("vncd-paused-test").exists());
+        std::fs::write(home.path().join("seen.txt"), "here").unwrap();
+        let r = mcp_call(&svc, "read_file", json!({"path": "seen.txt"})).await;
+        assert_eq!(text(&r), "here");
+
+        assert_eq!(pause(false).await, StatusCode::OK);
+        let r = mcp_call(&svc, "exec", touch).await;
+        assert_eq!(r["structuredContent"]["exit_code"], 0, "{r}");
+        assert!(marker.exists());
     }
 
     #[tokio::test]

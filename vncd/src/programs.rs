@@ -220,6 +220,18 @@ pub fn extra_program_env(cfg: &Config, spec: &mut ProgramSpec) {
     }
 }
 
+/// A command that an agent runs with the MCP `exec` tool: `sh -c` as the
+/// desktop user, in their home, with the environment of the desktop's
+/// programs. Not supervised.
+pub fn agent_command(cfg: &Config, command: &str) -> ProgramSpec {
+    let mut p =
+        ProgramSpec::new("exec", strings(&["/bin/sh", "-c", command]), 0).for_desktop_user(cfg);
+    p.x_group = false;
+    p.autostart = false;
+    extra_program_env(cfg, &mut p);
+    p
+}
+
 /// Chromium on the desktop as the desktop user, for the Browser API. It is
 /// started on demand and not supervised: the user may close it.
 pub fn browser(cfg: &Config) -> ProgramSpec {
@@ -433,6 +445,40 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         Config::from_lookup(|k| m.get(k).cloned()).unwrap()
+    }
+
+    #[test]
+    fn agent_command_runs_on_the_desktop() {
+        let env = |p: &ProgramSpec, k: &str| {
+            p.env
+                .iter()
+                .rev()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+        };
+        let x = agent_command(&cfg(&[("USER", "doro")]), "id; ls");
+        assert_eq!(x.argv, strings(&["/bin/sh", "-c", "id; ls"]));
+        assert_eq!(x.user.as_deref(), Some("doro"));
+        assert_eq!(x.directory, Some(PathBuf::from("/home/doro")));
+        assert_eq!(env(&x, "DISPLAY").as_deref(), Some(":1"));
+        assert_eq!(env(&x, "HOME").as_deref(), Some("/home/doro"));
+        assert_eq!(
+            env(&x, "XDG_RUNTIME_DIR").as_deref(),
+            Some("/tmp/runtime-doro")
+        );
+        assert!(!x.autostart && !x.x_group);
+
+        let w = agent_command(&cfg(&[("VNCD_DESKTOP", "labwc"), ("USER", "doro")]), "true");
+        assert_eq!(env(&w, "WAYLAND_DISPLAY").as_deref(), Some("wayland-0"));
+        assert_eq!(env(&w, "DISPLAY").as_deref(), Some(":0"));
+        assert_eq!(
+            env(&w, "DBUS_SESSION_BUS_ADDRESS").as_deref(),
+            Some("unix:path=/tmp/runtime-doro/bus")
+        );
+
+        let root = agent_command(&cfg(&[]), "true");
+        assert_eq!(root.user, None);
+        assert_eq!(root.directory, Some(PathBuf::from("/root")));
     }
 
     #[test]

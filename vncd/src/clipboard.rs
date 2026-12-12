@@ -16,11 +16,20 @@ use tracing::warn;
 /// Larger text is ignored in both directions.
 pub const MAX_TEXT_BYTES: usize = 1 << 20;
 
-/// Where a change came from: a browser connection or the X desktop.
+/// Where a change came from: a browser connection, an agent through MCP
+/// or the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Browser(u64),
+    Agent,
     Desktop,
+}
+
+impl Origin {
+    /// Text from outside the desktop, which the bridges put on it.
+    pub fn is_remote(self) -> bool {
+        matches!(self, Self::Browser(_) | Self::Agent)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

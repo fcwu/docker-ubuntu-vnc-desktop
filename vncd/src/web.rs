@@ -55,7 +55,7 @@ impl Ctx {
     }
 }
 
-/// The web password guard, when `WEB_PASSWORD` (or `HTTP_PASSWORD`) is set.
+/// The web password guard, when `WEB_PASSWORD` is set.
 pub fn web_auth(cfg: &Config) -> Option<Arc<Auth>> {
     cfg.web_password.as_deref().map(Auth::new)
 }
@@ -1115,7 +1115,7 @@ mod tests {
 
     #[tokio::test]
     async fn web_password_guards_everything() {
-        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw"), ("AGENT_API", "true")]);
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw"), ("AGENT_API", "true")]);
         let public = app(state.clone(), web_auth(&state.cfg));
         // Pages get the login page, without the browser's basic-auth popup.
         let (status, headers, body) = call(&public, Request::builder().uri("/"), "").await;
@@ -1711,7 +1711,7 @@ mod tests {
             StatusCode::UPGRADE_REQUIRED
         );
 
-        let (state, _d4) = labwc_with_webrtc(&[("HTTP_PASSWORD", "pw")]);
+        let (state, _d4) = labwc_with_webrtc(&[("WEB_PASSWORD", "pw")]);
         let public = app(state.clone(), web_auth(&state.cfg));
         assert_eq!(
             status_with(&public, "/api/webrtc", &UPGRADE).await,
@@ -1775,7 +1775,7 @@ mod tests {
         assert!(c.get("vncUsername").is_none());
         assert_eq!(c["webPassword"], false);
         assert_eq!(config(&[("WEB_PASSWORD", "x")]).await["webPassword"], true);
-        assert_eq!(config(&[("HTTP_PASSWORD", "x")]).await["webPassword"], true);
+        assert_eq!(config(&[("WEB_PASSWORD", "x")]).await["webPassword"], true);
     }
 
     #[tokio::test]
@@ -1951,7 +1951,7 @@ mod tests {
 
     #[tokio::test]
     async fn clipboard_requires_auth() {
-        let (state, _, _d) = setup(&[("HTTP_PASSWORD", "pw")]);
+        let (state, _, _d) = setup(&[("WEB_PASSWORD", "pw")]);
         let public = app(state.clone(), web_auth(&state.cfg));
         assert_eq!(
             get(&public, "/api/clipboard", None).await.0,
@@ -2131,7 +2131,7 @@ mod tests {
     async fn agent_guard() {
         let (svc, agent, _d) = agent_setup(&[
             ("AGENT_API", "true"),
-            ("HTTP_PASSWORD", "pw"),
+            ("WEB_PASSWORD", "pw"),
             ("RELATIVE_URL_ROOT", "approot"),
         ]);
         let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
@@ -2195,7 +2195,7 @@ mod tests {
         // Served with the agent API off, behind the password and URL root.
         let (svc, agent, _d) = agent_setup(&[
             ("AGENT_API", "false"),
-            ("HTTP_PASSWORD", "pw"),
+            ("WEB_PASSWORD", "pw"),
             ("RELATIVE_URL_ROOT", "approot"),
         ]);
         let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
@@ -2479,7 +2479,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_requires_auth() {
-        let (state, home, _d) = upload_setup(&[("HTTP_PASSWORD", "pw")]);
+        let (state, home, _d) = upload_setup(&[("WEB_PASSWORD", "pw")]);
         let public = app(state.clone(), web_auth(&state.cfg));
         let (status, _) = post_upload(&public, "/api/upload?name=a.txt", &[OCTET], "x").await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);

@@ -20,9 +20,6 @@ pub const MAX_DIMENSION: u32 = 8192;
 /// Written by the image build for `FLAVOR=gnome` on Ubuntu 26.04, which runs
 /// on Wayland although the flavor is still called `gnome`.
 pub const DESKTOP_FILE: &str = "/etc/vncd/desktop";
-/// README section on terminating TLS in front of the container.
-pub const REVERSE_PROXY_DOCS: &str =
-    "https://github.com/fcwu/deskduet#running-behind-a-reverse-proxy";
 
 /// Variables that carry secrets. They are removed from the environment of
 /// every child process.
@@ -106,8 +103,6 @@ pub struct Config {
     pub password: String,
     pub vnc_password: Option<String>,
     pub xvnc_args: Vec<String>,
-    /// `X11VNC_ARGS` was set; it is ignored since Xvnc replaced x11vnc.
-    pub x11vnc_args_set: bool,
     /// Fixed resolution from `RESOLUTION`. When set the web client does not
     /// resize the screen to the browser window.
     pub resolution: Option<Resolution>,
@@ -116,15 +111,8 @@ pub struct Config {
     pub webrtc_port: u16,
     /// Address put in the ICE candidate instead of the request's host.
     pub webrtc_host: Option<String>,
-    /// `SSL_PORT` was set. Built-in HTTPS was removed; it only triggers
-    /// a startup warning.
-    pub ssl_port_set: bool,
-    /// `WEB_PASSWORD`, or its alias `HTTP_PASSWORD`: guards the web page,
-    /// the WebSockets and the API.
+    /// `WEB_PASSWORD`: guards the web page, the WebSockets and the API.
     pub web_password: Option<String>,
-    /// Both `WEB_PASSWORD` and `HTTP_PASSWORD` were set; the latter is
-    /// ignored.
-    pub http_password_ignored: bool,
     /// URL prefix without leading or trailing slash.
     pub relative_url_root: Option<String>,
     pub desktop: Desktop,
@@ -183,11 +171,17 @@ impl Config {
             .map(|v| v.trim_matches('/').to_string())
             .filter(|v| !v.is_empty());
 
+        let web_password = get("WEB_PASSWORD");
+        if web_password.is_none() && get("HTTP_PASSWORD").is_some() {
+            bail!(
+                "HTTP_PASSWORD is no longer read: rename it to WEB_PASSWORD, \
+                 or the web page and API would have no password"
+            );
+        }
         Ok(Self {
             password: get("PASSWORD").unwrap_or_else(|| "ubuntu".into()),
             vnc_password: get("VNC_PASSWORD"),
             xvnc_args: split("XVNC_ARGS")?,
-            x11vnc_args_set: get("X11VNC_ARGS").is_some(),
             resolution: get("RESOLUTION")
                 .map(|v| Resolution::parse(&v))
                 .transpose()?,
@@ -196,9 +190,7 @@ impl Config {
             webrtc_host: get("WEBRTC_HOST")
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
-            ssl_port_set: get("SSL_PORT").is_some(),
-            web_password: get("WEB_PASSWORD").or_else(|| get("HTTP_PASSWORD")),
-            http_password_ignored: get("WEB_PASSWORD").is_some() && get("HTTP_PASSWORD").is_some(),
+            web_password,
             relative_url_root,
             desktop: Desktop::parse(&get("VNCD_DESKTOP").unwrap_or_else(|| "xfce4".into()))?,
             frontend_dir: get("VNCD_FRONTEND_DIR")
@@ -224,26 +216,6 @@ impl Config {
         self.user == "root"
     }
 
-    /// Warning to log when a removed HTTPS setting is still configured.
-    pub fn removed_https_warning(&self) -> Option<String> {
-        self.ssl_port_set.then(|| {
-            format!(
-                "SSL_PORT is set, but built-in HTTPS was removed in v3: SSL_PORT, SSL_CERT \
-                 and SSL_KEY are ignored and only plain HTTP is served on port {}. \
-                 Terminate TLS in a reverse proxy instead, see {REVERSE_PROXY_DOCS}",
-                self.http_port
-            )
-        })
-    }
-
-    pub fn removed_x11vnc_warning(&self) -> Option<String> {
-        self.x11vnc_args_set.then(|| {
-            "X11VNC_ARGS is set, but x11vnc was replaced by TigerVNC Xvnc: X11VNC_ARGS is \
-             ignored. Put Xvnc options in XVNC_ARGS instead"
-                .to_string()
-        })
-    }
-
     /// wayvnc takes no Xvnc options, so the labwc flavor ignores `XVNC_ARGS`.
     pub fn ignored_xvnc_args_warning(&self) -> Option<String> {
         (self.desktop.is_wayland() && !self.xvnc_args.is_empty()).then(|| {
@@ -252,12 +224,6 @@ impl Config {
                 _ => "the labwc flavor runs wayvnc",
             };
             format!("XVNC_ARGS is set, but {server} instead of Xvnc: XVNC_ARGS is ignored")
-        })
-    }
-
-    pub fn ignored_http_password_warning(&self) -> Option<String> {
-        self.http_password_ignored.then(|| {
-            "WEB_PASSWORD and HTTP_PASSWORD are both set: HTTP_PASSWORD is ignored".to_string()
         })
     }
 
@@ -322,11 +288,9 @@ mod tests {
     }
 
     #[test]
-    fn x11vnc_args_are_ignored_with_a_warning() {
+    fn x11vnc_args_are_ignored() {
         let c = cfg(&[("X11VNC_ARGS", "-multiptr")]).unwrap();
         assert!(c.xvnc_args.is_empty());
-        let w = c.removed_x11vnc_warning().unwrap();
-        assert!(w.contains("X11VNC_ARGS") && w.contains("XVNC_ARGS"), "{w}");
     }
 
     #[test]
@@ -335,13 +299,10 @@ mod tests {
         assert_eq!(c.user, "root");
         assert_eq!(c.home, PathBuf::from("/root"));
         assert_eq!(c.http_port, 80);
-        assert!(!c.ssl_port_set);
-        assert_eq!(c.removed_https_warning(), None);
         assert_eq!(c.resolution, None);
         assert_eq!(c.initial_resolution(), DEFAULT_RESOLUTION);
         assert_eq!(c.desktop, Desktop::Xfce4);
         assert!(c.xvnc_args.is_empty());
-        assert_eq!(c.removed_x11vnc_warning(), None);
         assert!(c.agent_api);
     }
 
@@ -458,40 +419,18 @@ mod tests {
     }
 
     #[test]
-    fn ssl_port_only_warns() {
-        let c = cfg(&[
-            ("SSL_PORT", "443"),
-            ("SSL_CERT", "/etc/nginx/ssl/nginx.crt"),
-        ])
-        .unwrap();
-        assert_eq!(c.http_port, 80);
-        let w = c.removed_https_warning().unwrap();
-        assert!(w.contains("SSL_PORT"), "{w}");
-        assert!(w.contains("#running-behind-a-reverse-proxy"), "{w}");
-        // The value is no longer parsed.
-        assert!(cfg(&[("SSL_PORT", "https")]).unwrap().ssl_port_set);
-        // Certificate paths alone do nothing.
-        assert!(!cfg(&[("SSL_KEY", "/k")]).unwrap().ssl_port_set);
-    }
-
-    #[test]
-    fn web_password_and_alias() {
+    fn web_password_without_the_old_name() {
         let c = cfg(&[("WEB_PASSWORD", "a")]).unwrap();
         assert_eq!(c.web_password.as_deref(), Some("a"));
-        assert_eq!(c.ignored_http_password_warning(), None);
-        let c = cfg(&[("HTTP_PASSWORD", "b")]).unwrap();
-        assert_eq!(c.web_password.as_deref(), Some("b"));
-        assert_eq!(c.ignored_http_password_warning(), None);
+        let e = cfg(&[("HTTP_PASSWORD", "b")]).unwrap_err().to_string();
+        assert!(e.contains("WEB_PASSWORD"), "{e}");
+        let e = cfg(&[("WEB_PASSWORD", ""), ("HTTP_PASSWORD", "b")])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("WEB_PASSWORD"), "{e}");
         let c = cfg(&[("WEB_PASSWORD", "a"), ("HTTP_PASSWORD", "b")]).unwrap();
         assert_eq!(c.web_password.as_deref(), Some("a"));
-        assert!(
-            c.ignored_http_password_warning()
-                .unwrap()
-                .contains("HTTP_PASSWORD")
-        );
-        let c = cfg(&[("WEB_PASSWORD", ""), ("HTTP_PASSWORD", "b")]).unwrap();
-        assert_eq!(c.web_password.as_deref(), Some("b"));
-        assert_eq!(c.ignored_http_password_warning(), None);
+        assert_eq!(cfg(&[("HTTP_PASSWORD", "")]).unwrap().web_password, None);
         assert_eq!(cfg(&[]).unwrap().web_password, None);
     }
 

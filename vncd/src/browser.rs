@@ -336,7 +336,14 @@ pub async fn proxy(browser: &Browser, cfg: &Config, mut req: Request, end: Sessi
     let path = req.uri().path();
     let rest = path.strip_prefix(PREFIX).unwrap_or(path);
     let rest = if rest.is_empty() { "/" } else { rest };
-    let target = match req.uri().query() {
+    // The web password may come as `token`; it never goes to Chromium.
+    let query = req.uri().query().map(|q| {
+        q.split('&')
+            .filter(|kv| *kv != "token" && !kv.starts_with("token="))
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    let target = match query.filter(|q| !q.is_empty()) {
         Some(q) => format!("{rest}?{q}"),
         None => rest.to_string(),
     };

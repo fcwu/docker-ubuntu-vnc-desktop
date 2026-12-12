@@ -249,9 +249,15 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 
 ### Browser API
 
-The Chromium on the desktop also speaks the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP), at `/api/browser` on the web port. Browser tools such as Playwright then work with page structure and element references instead of pixels, in the same window the person watches.
+The Chromium on the desktop also speaks the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP), at `/api/browser` on the web port. Browser tools then work with page structure and element references instead of pixels, in the same window the person watches. Three ways to use it:
 
-Add [Playwright MCP](https://github.com/microsoft/playwright-mcp) next to the desktop's own MCP server:
+| | Use it when | Web password |
+|---|---|---|
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | the agent supports MCP, e.g. Claude Code | `Authorization` header |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) CLI | the agent only has a shell: scripts, `claude -p`, Codex | `token` in the WebSocket URL |
+| CDP directly | your own code, e.g. Playwright or Puppeteer | `Authorization` header |
+
+Playwright MCP gives the agent browser tools next to the desktop's own MCP server. Its answers carry a page snapshot, which costs more context:
 
 ```shell
 claude mcp add browser -- npx @playwright/mcp@latest \
@@ -259,7 +265,18 @@ claude mcp add browser -- npx @playwright/mcp@latest \
   --cdp-header "Authorization: Bearer secret"
 ```
 
-Or connect from a Playwright script:
+agent-browser is a shell command, so any agent can run it, and the agent asks for a snapshot only when it needs one. It cannot send headers and drops the path of an `http://` address, so pass the full WebSocket URL with the password as `token`:
+
+```shell
+WS=$(curl -s -H 'Authorization: Bearer secret' \
+  http://localhost:6080/api/browser/json/version | jq -r .webSocketDebuggerUrl)
+agent-browser --cdp "$WS?token=secret" open https://example.com
+agent-browser snapshot
+```
+
+Without `WEB_PASSWORD`, `agent-browser --cdp http://localhost:6080` is enough. Publish the port on localhost only then: `-p 127.0.0.1:6080:80`.
+
+Your own code connects like to any Chromium:
 
 ```js
 const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser', {
@@ -268,7 +285,8 @@ const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser
 ```
 
 - When Chromium is not running, the first request starts it on the desktop. If a Chromium that was started some other way is already open and the answer is 503, close it and try again.
-- Chromium listens on 127.0.0.1:9222 inside the container only; agents reach it through the web port with the web password.
+- Chromium listens on 127.0.0.1:9222 inside the container only; agents reach it through the web port with the web password. The same paths are also served at the root (`/json/version`, `/devtools/...`) for clients that drop the path.
+- `token` works only on these paths. It puts the password in shell history and process lists, so prefer the header where the client can send one.
 - CDP controls the whole browser, including the cookies and saved passwords of its profile.
 
 ### Keeping browser logins

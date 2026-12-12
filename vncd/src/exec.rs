@@ -96,8 +96,14 @@ pub fn command_spec(cfg: &Config, command: &str) -> ProgramSpec {
 
 /// The session bus of an X11 desktop: `dbus-launch` gives it a random
 /// address, which the session's processes carry in their environment.
+/// Without `CAP_SYS_PTRACE` even root may read the environment of another
+/// user's process only with that user's file system uid.
 fn x11_session_bus(user: &str) -> Option<String> {
     let uid = nix::unistd::User::from_name(user).ok()??.uid;
+    let ident = (!uid.is_root())
+        .then(|| crate::procs::Identity::lookup(user).ok())
+        .flatten();
+    let _id = crate::homefs::FsIdentity::switch(ident.as_ref());
     let mut found = None;
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
         let Some(pid) = entry

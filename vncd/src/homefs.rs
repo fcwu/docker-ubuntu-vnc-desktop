@@ -152,12 +152,12 @@ impl Home {
 }
 
 /// The calling thread's file system uid and gid set to a user until drop.
-struct FsIdentity {
+pub struct FsIdentity {
     prev: Option<(Uid, Gid)>,
 }
 
 impl FsIdentity {
-    fn switch(user: Option<&Identity>) -> Self {
+    pub fn switch(user: Option<&Identity>) -> Self {
         let prev = user.map(|u| {
             // The gid first: a non-root fsuid may no longer change it.
             let gid = nix::unistd::setfsgid(u.gid);

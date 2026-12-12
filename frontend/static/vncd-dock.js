@@ -8,7 +8,15 @@
 //
 // It also shows what an agent does: its pointer and a ripple where it
 // clicks, "Agent working" with the last action, and "Pause agent" /
-// "Resume", all from vncd's /api/state long poll.
+// "Resume", all from vncd's /api/state long poll. "Pause agent" switches
+// the control mode to person; "Resume" switches back.
+//
+// In the agent control mode the person's first mouse or key input on the
+// desktop switches the mode to person at once.
+//
+// When the outer page shows its top bar, or no controls at all, it loads
+// this page with vncd_bar=1: the dock and its notice stay hidden, and the
+// agent pointer and the switch above keep working.
 import UI from './novnc/app/ui.js';
 import _ from './novnc/app/localization.js';
 
@@ -23,6 +31,7 @@ const WORKING_MS = 10000;
 // The person's input pauses an agent that acted this recently.
 const TAKE_OVER_MS = 30000;
 const STATE_RETRY_MS = 2000;
+const BAR = new URLSearchParams(location.search).has('vncd_bar');
 
 const css = `
 #noVNC_control_bar_anchor { display: none !important; }
@@ -221,6 +230,10 @@ notice.setAttribute('role', 'status');
 notice.innerHTML = `${svg('mute')}<span>${esc(_('Sound is off'))}</span>` +
   `<button data-action="sound">${esc(_('Turn sound on'))}</button>`;
 document.body.appendChild(notice);
+if (BAR) {
+  wrap.style.display = 'none';
+  notice.style.display = 'none';
+}
 
 // The agent's pointer and click ripples, over the desktop and under the dock.
 const layer = document.createElement('div');
@@ -418,6 +431,9 @@ function apiUrl(name, search) {
 
 // resumedSeq: the last action before a resume; take over waits for a newer one.
 const agent = { seq: 0, text: '', x: null, y: null, at: 0, paused: false, pausing: false, resumedSeq: 0 };
+// Who controls the desktop: person, agent or shared.
+let controlMode = 'shared';
+let takingOver = false;
 
 function agentWorking() {
   return agent.seq > 0 && performance.now() - agent.at < WORKING_MS;
@@ -450,12 +466,13 @@ function ripple(x, y) {
 function syncAgent() {
   const working = agentWorking();
   const box = dock.querySelector('.vncd_dock_agent');
-  box.hidden = !agent.seq && !agent.paused;
+  box.hidden = !agent.seq && !agent.paused && controlMode !== 'agent';
   const dot = box.querySelector('.vncd_dock_dot');
   dot.classList.toggle('vncd_agent', working && !agent.paused);
   dot.classList.toggle('vncd_paused', agent.paused);
   const text = agent.paused ? _('Agent paused') :
-    working ? `${_('Agent working')} · ${agent.text}` : _('Agent idle');
+    working ? `${_('Agent working')} · ${agent.text}` :
+    controlMode === 'agent' ? _('Agent in control') : _('Agent idle');
   const label = box.querySelector('.vncd_dock_agent_text');
   if (label.textContent !== text) label.textContent = text;
   label.title = agent.text;
@@ -478,6 +495,7 @@ function onState(d) {
     if (agent.paused && !d.agentPaused) agent.resumedSeq = agent.seq;
     agent.paused = !!d.agentPaused;
   }
+  if (!takingOver && d.control) controlMode = d.control;
   const a = d.agentAction;
   if (a && a.seq !== agent.seq) {
     Object.assign(agent, { seq: a.seq, text: a.text, x: a.x, y: a.y, at: performance.now() - a.agoMs });
@@ -515,7 +533,11 @@ async function setAgentPaused(paused) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paused: paused }),
     });
-    if (res.ok) agent.paused = !!(await res.json()).data.agentPaused;
+    if (res.ok) {
+      const data = (await res.json()).data;
+      agent.paused = !!data.agentPaused;
+      if (data.control) controlMode = data.control;
+    }
     if (!agent.paused) agent.resumedSeq = agent.seq;
   } catch (e) {
     // the next state shows what the server has
@@ -525,14 +547,40 @@ async function setAgentPaused(paused) {
   }
 }
 
-// Take over: the person's own input on the desktop pauses an agent that is
-// acting, when the setting is on. Agent input does not raise page events.
+// The agent control mode: the person's input takes the desktop back.
+async function takeControl() {
+  takingOver = true;
+  controlMode = 'person';
+  agent.paused = true;
+  syncAgent();
+  try {
+    await fetch(apiUrl('control'), {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'person' }),
+    });
+  } catch (e) {
+    // the next state shows what the server has
+  } finally {
+    takingOver = false;
+  }
+}
+
+// Take over: in the agent control mode the person's own input on the
+// desktop switches to person; otherwise, when the setting is on, it pauses
+// an agent that is acting. Agent input does not raise page events.
 function personActed(e) {
-  if (!takeOver || !e.isTrusted || agent.paused || agent.pausing) return;
-  if (agent.seq <= agent.resumedSeq || performance.now() - agent.at > TAKE_OVER_MS) return;
+  if (!e.isTrusted || agent.paused || agent.pausing || takingOver) return;
   if (!connected() || UI.rfb.viewOnly) return;
   if (wrap.contains(e.target) || notice.contains(e.target)) return;
   if (e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+  if (controlMode === 'agent') {
+    takeControl();
+    return;
+  }
+  if (!takeOver) return;
+  if (agent.seq <= agent.resumedSeq || performance.now() - agent.at > TAKE_OVER_MS) return;
   setAgentPaused(true);
 }
 ['pointermove', 'pointerdown', 'wheel', 'keydown'].forEach((t) =>

@@ -321,6 +321,7 @@ fn app_with(
     let type_route = Router::new()
         .route("/api/type", post(api_type))
         .route("/api/agent/pause", post(api_agent_pause))
+        .route("/api/control", get(api_control).put(api_control_put))
         .route_layer(middleware::from_fn(type_guard));
     let mut router = Router::new()
         .merge(agent_routes)
@@ -706,7 +707,37 @@ async fn api_agent_pause(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Res
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
     };
     ctx.state.set_agent_paused(req.paused);
-    Json(json!({ "code": 200, "data": { "agentPaused": ctx.state.paused() } })).into_response()
+    Json(json!({ "code": 200, "data": {
+        "agentPaused": ctx.state.paused(),
+        "control": ctx.state.control(),
+    } }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct ControlRequest {
+    mode: crate::control::Mode,
+}
+
+fn control_answer(ctx: &Ctx) -> Response {
+    Json(json!({ "code": 200, "data": { "mode": ctx.state.control() } })).into_response()
+}
+
+/// `GET /api/control`: who controls the desktop.
+async fn api_control(State(ctx): State<Ctx>) -> Response {
+    control_answer(&ctx)
+}
+
+/// `PUT /api/control`: the person, or the page that embeds DeskDuet, hands
+/// control over. There is no MCP tool for it: an agent cannot give itself
+/// control.
+async fn api_control_put(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req: ControlRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
+    };
+    ctx.state.set_control(req.mode);
+    control_answer(&ctx)
 }
 
 async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
@@ -750,6 +781,10 @@ async fn type_guard(req: Request, next: Next) -> Response {
         warn!("type api: refusing a {fetch_site:?} request");
         return (StatusCode::FORBIDDEN, "cross-site request").into_response();
     }
+    // Reads carry no body.
+    if req.method() == axum::http::Method::GET {
+        return next.run(req).await;
+    }
     let json = h
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -783,6 +818,10 @@ async fn api_type(State(ctx): State<Ctx>, headers: HeaderMap, body: axum::body::
     let from_agent = headers.get("x-vncd-client").is_none_or(|v| v != "page");
     if from_agent && ctx.state.paused() {
         return paused();
+    }
+    // The person types: in agent mode they take over.
+    if !from_agent {
+        ctx.state.person_input();
     }
     let req: TypeRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -2904,6 +2943,264 @@ mod tests {
             .expect("the long poll ended")
             .unwrap();
         assert_eq!(s["agentPaused"], true);
+    }
+
+    async fn put_control(
+        svc: &axum::routing::RouterIntoService<Body>,
+        mode: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let body = format!(r#"{{"mode":"{mode}"}}"#);
+        let (status, _, b) = send(svc, "PUT", "/api/control", &[JSON], &body).await;
+        (status, serde_json::from_slice(&b).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn control_modes() {
+        let (svc, agent, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let steps = || agent.steps.lock().unwrap().len();
+        let click = r#"{"actions":[{"type":"click","x":5,"y":6}]}"#;
+        let (status, _, b) = send(&svc, "GET", "/api/control", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&b)["data"]["mode"], "shared");
+        let s = state_data(&svc).await;
+        assert_eq!(s["control"], "shared");
+        assert_eq!(s["recording"], false);
+        assert!(s["config"]["topBar"].is_null());
+
+        // Person: the pause. Agents only look.
+        let (status, v) = put_control(&svc, "person").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["data"]["mode"], "person");
+        let s = state_data(&svc).await;
+        assert_eq!(
+            (s["control"].clone(), s["agentPaused"].clone()),
+            (json!("person"), json!(true))
+        );
+        let before = steps();
+        let (status, _, b) = send(&svc, "POST", "/api/input", &[JSON], click).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        assert_eq!(as_json(&b)["errorMessage"], "Paused by the user");
+        let (status, _, _) = send(&svc, "POST", "/api/type", &[JSON], r#"{"text":"a"}"#).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        let r = mcp_call(&svc, "click", json!({"x": 1, "y": 2})).await;
+        assert_eq!(r["isError"], true);
+        assert_eq!(steps(), before, "nothing ran in person mode");
+        assert_eq!(
+            send(&svc, "GET", "/api/screenshot", &[], "").await.0,
+            StatusCode::OK
+        );
+
+        // Agent and shared: agents act.
+        for mode in ["agent", "shared"] {
+            assert_eq!(put_control(&svc, mode).await.0, StatusCode::OK);
+            assert_eq!(state_data(&svc).await["control"], mode);
+            assert_eq!(state_data(&svc).await["agentPaused"], false);
+            assert_eq!(
+                send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+                StatusCode::OK,
+                "{mode}"
+            );
+        }
+
+        for bad in [r#"{"mode":"robot"}"#, "{}", "nope"] {
+            assert_eq!(
+                send(&svc, "PUT", "/api/control", &[JSON], bad).await.0,
+                StatusCode::BAD_REQUEST,
+                "{bad}"
+            );
+        }
+        assert_eq!(state_data(&svc).await["control"], "shared");
+    }
+
+    #[tokio::test]
+    async fn control_starts_from_env() {
+        let (svc, _, _d) = agent_setup(&[
+            ("AGENT_API", "true"),
+            ("CONTROL", "person"),
+            ("TOP_BAR", " control,logout "),
+        ]);
+        let s = state_data(&svc).await;
+        assert_eq!(s["control"], "person");
+        assert_eq!(s["agentPaused"], true);
+        assert_eq!(s["config"]["topBar"], "control,logout");
+        let click = r#"{"actions":[{"type":"click","x":5,"y":6}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::LOCKED
+        );
+        // Resume from a start in person mode shares the desktop.
+        let (status, _, b) = send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":false}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&b)["data"]["control"], "shared");
+        assert_eq!(as_json(&b)["data"]["agentPaused"], false);
+    }
+
+    #[tokio::test]
+    async fn pause_is_the_person_mode() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true"), ("CONTROL", "agent")]);
+        let pause = |on: bool| {
+            let svc = svc.clone();
+            async move {
+                let body = format!(r#"{{"paused":{on}}}"#);
+                let b = send(&svc, "POST", "/api/agent/pause", &[JSON], &body)
+                    .await
+                    .2;
+                as_json(&b)["data"].clone()
+            }
+        };
+        let d = pause(true).await;
+        assert_eq!(
+            (d["agentPaused"].clone(), d["control"].clone()),
+            (json!(true), json!("person"))
+        );
+        let (_, _, b) = send(&svc, "GET", "/api/control", &[], "").await;
+        assert_eq!(as_json(&b)["data"]["mode"], "person");
+        let d = pause(false).await;
+        assert_eq!(d["control"], "agent", "resume goes back to the agent");
+        assert_eq!(state_data(&svc).await["agentPaused"], false);
+    }
+
+    #[tokio::test]
+    async fn page_typing_takes_over_from_the_agent() {
+        let (svc, agent, _d) = agent_setup(&[("AGENT_API", "true"), ("CONTROL", "agent")]);
+        let steps = || agent.steps.lock().unwrap().len();
+        // An agent's typing does not.
+        let (status, _, _) = send(&svc, "POST", "/api/type", &[JSON], r#"{"text":"a"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state_data(&svc).await["control"], "agent");
+        let before = steps();
+        let page = ("x-vncd-client", "page");
+        let (status, _, _) =
+            send(&svc, "POST", "/api/type", &[JSON, page], r#"{"text":"b"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(steps(), before + 1, "the person's text is typed");
+        assert_eq!(state_data(&svc).await["control"], "person");
+        let click = r#"{"actions":[{"type":"click","x":5,"y":6}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::LOCKED
+        );
+
+        // The page's take over: resume gives control back to the agent.
+        let (_, _, b) = send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":false}"#,
+        )
+        .await;
+        assert_eq!(as_json(&b)["data"]["control"], "agent");
+        put_control(&svc, "person").await;
+        let (_, _, b) = send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":false}"#,
+        )
+        .await;
+        assert_eq!(as_json(&b)["data"]["control"], "agent");
+
+        // In shared mode the person's typing changes nothing.
+        put_control(&svc, "shared").await;
+        send(&svc, "POST", "/api/type", &[JSON, page], r#"{"text":"c"}"#).await;
+        assert_eq!(state_data(&svc).await["control"], "shared");
+    }
+
+    #[tokio::test]
+    async fn control_api_guard() {
+        let (svc, _, _d) = agent_setup(&[
+            ("AGENT_API", "false"),
+            ("WEB_PASSWORD", "pw"),
+            ("RELATIVE_URL_ROOT", "approot"),
+        ]);
+        let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
+        let auth = format!("Basic {enc}");
+        let auth = ("authorization", auth.as_str());
+        let url = "/approot/api/control";
+        let agent = r#"{"mode":"agent"}"#;
+        assert_eq!(
+            send(&svc, "GET", url, &[], "").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(&svc, "PUT", url, &[JSON], agent).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let cross = ("sec-fetch-site", "cross-site");
+        assert_eq!(
+            send(&svc, "PUT", url, &[JSON, auth, cross], agent).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "PUT",
+                url,
+                &[auth, ("content-type", "text/plain")],
+                agent
+            )
+            .await
+            .0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        // Served with the agent API off.
+        assert_eq!(
+            send(&svc, "PUT", url, &[JSON, auth], agent).await.0,
+            StatusCode::OK
+        );
+        let (status, _, b) = send(&svc, "GET", url, &[auth], "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&b)["data"]["mode"], "agent");
+    }
+
+    #[tokio::test]
+    async fn no_mcp_tool_for_control() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let (_, _, b) = send(&svc, "POST", "/api/mcp", &[JSON], &body.to_string()).await;
+        let tools = as_json(&b)["result"]["tools"].clone();
+        let names: Vec<String> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(!names.is_empty());
+        for n in &names {
+            assert!(
+                !n.contains("control") && !n.contains("pause") && !n.contains("resume"),
+                "{n}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn control_change_ends_long_poll() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let id = state_data(&svc).await["id"].as_i64().unwrap();
+        let poll = {
+            let svc = svc.clone();
+            tokio::spawn(async move {
+                let uri = format!("/api/state?id={id}");
+                as_json(&send(&svc, "GET", &uri, &[], "").await.2)["data"].clone()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        put_control(&svc, "agent").await;
+        let s = tokio::time::timeout(Duration::from_secs(5), poll)
+            .await
+            .expect("the long poll ended")
+            .unwrap();
+        assert_eq!(s["control"], "agent");
     }
 
     async fn post_upload(

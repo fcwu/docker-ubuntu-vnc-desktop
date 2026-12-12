@@ -4,7 +4,8 @@
 // to the browser window unless RESOLUTION is fixed, loads the noVNC iframe
 // again when it failed to load, resizes again when the browser window changes size (unless
 // the "Resize desktop with window" setting is off) or the noVNC "Fit
-// desktop to window" button asks.
+// desktop to window" button asks. Each state goes to vncd-bar.js as a
+// "vncd:state" event, so the top bar needs no poll of its own.
 (function () {
   'use strict';
 
@@ -25,6 +26,8 @@
   let errorCount = 0;
   let timer = null;
   let fixedResolution = null;
+  // TOP_BAR, from the first state.
+  let topBar = null;
   let resizing = false;
   let resizeAgain = false;
   let autoTimer = null;
@@ -163,6 +166,8 @@
         reconnect: '0',
         logging: 'warn',
       });
+      // The top bar, or no controls at all, replaces the dock.
+      if (window.vncdBar && window.vncdBar.chosen(topBar)) params.set('vncd_bar', '1');
       vncFrame.src = 'static/novnc/vnc.html?' + params.toString();
     }
   }
@@ -176,7 +181,6 @@
   }
 
   async function updateStatus() {
-    const { w, h } = frameSize();
     const params = { id: stateID };
     try {
       const body = await getJSON('api/state', params);
@@ -187,12 +191,16 @@
       errorCount = 0;
       stateID = body.data.id;
       fixedResolution = !!body.data.config.fixedResolution;
+      topBar = body.data.config.topBar || null;
       tellFrame();
+      // Before the first resize below: the bar takes its height first.
+      window.dispatchEvent(new CustomEvent('vncd:state', { detail: body.data }));
 
       // Adaptive resolution: fit the X screen to the window once, until
       // /resize resets the counter. The resize is live, so a connected
       // noVNC follows it without a reload.
       if (!body.data.config.fixedResolution && body.data.config.sizeChangedCount === 0) {
+        const { w, h } = frameSize();
         showError('Resizing the desktop to ' + w + 'x' + h + '...');
         lastAsked = { w: w, h: h, at: Date.now() };
         const reset = await getJSON('api/reset', { w: w, h: h });

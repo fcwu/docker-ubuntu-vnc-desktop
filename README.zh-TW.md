@@ -100,6 +100,8 @@ docker run -d -p 6080:80 \
 | `HTTP_PORT` | `80` | 容器內網頁用戶端的 port |
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
 | `AGENT_API` | `true` | 設 `false` 關閉給 AI agent 用的截圖、輸入、MCP 和瀏覽器 endpoint；見 [Agent API 與 MCP](#agent-api-與-mcp) |
+| `CONTROL` | `shared` | 啟動時誰控制桌面：`person`、`agent` 或 `shared`；見[誰在控制桌面](#誰在控制桌面) |
+| `TOP_BAR` | | 每個頁面都用頂端列取代 dock，例如 `action,logout`；`none` 表示不顯示任何控制；見[頂端列](#頂端列) |
 | `RESOLUTION` | 跟著瀏覽器視窗 | 固定解析度，例如 `1920x1080` |
 | `VNC_PASSWORD` | | 只給連 5900 port 的 VNC viewer 用，見[密碼](#密碼) |
 | `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
@@ -264,6 +266,60 @@ Agent 操作時，網頁會畫出它的游標，標著「Agent」，點擊的位
 按 dock 上的「Pause agent」可以暫停所有 agent，不必關掉它們的 session。暫停期間，`/api/input`、`/api/type` 和 MCP 的輸入工具都會回 `423 Locked` 和「Paused by the user」；MCP client 會收到模型讀得懂的工具錯誤。截圖和視窗清單照常運作，agent 可以看到你做了什麼。按「Resume」讓它繼續。想要一動手就暫停，可以在 dock 設定打開「Pause agent when I take over」：在桌面上移動滑鼠、點擊、捲動或打字，會暫停 30 秒內有動作的 agent。
 
 `GET /api/state` 會回報 `agentPaused`，最後一個動作放在 `agentAction`。Script 可以用 `POST /api/agent/pause` 送 `{"paused": true}` 來暫停。Browser API 不受暫停影響。
+
+### 誰在控制桌面
+
+桌面有三種控制模式：
+
+| 模式 | 你 | Agent |
+|------|-----|--------|
+| `person` | 完全控制 | 輸入一律回 `423 Locked`；截圖、視窗清單和讀取照常可用 |
+| `agent` | 在旁觀看；你在桌面上第一次移動滑鼠、點擊、捲動或按鍵，就立刻切到 `person` | 完全控制 |
+| `shared` | 完全控制 | 完全控制，這是預設值 |
+
+`CONTROL` 設定啟動時的模式。`person` 就是暫停：「Pause agent」切到 `person`，「Resume」回到暫停前的模式。`GET /api/control` 讀取模式，`PUT /api/control` 送 `{"mode": "agent"}` 設定模式，跟其他 API 一樣受網頁密碼保護；`/api/state` 以 `control` 回報。沒有對應的 MCP 工具，agent 沒辦法把控制權交給自己。
+
+動作錄製功能合併後，`agent` 模式下會強制錄下 agent 的輸入；頂端列的錄製燈號會顯示。
+
+### 頂端列
+
+給嵌入 DeskDuet 的頁面，或想一直看到控制模式的人，網頁用戶端可以在上方顯示一條頂端列取代 dock。只有網址帶 `?bar=` 或設了 `TOP_BAR` 才會出現，其他人看到的還是 dock。頂端列一定會顯示控制模式、每個模式一鍵切換的按鈕，以及錄製燈號。其他項目用逗號列出：
+
+| 項目 | 顯示 |
+|------|------|
+| `action` | agent 最後一個動作 |
+| `pause` | Pause agent 與 Resume |
+| `activity` | 錄下的動作，動作錄製功能合併後才有 |
+| `clipboard` | 桌面的剪貼簿文字 |
+| `fullscreen` | 全螢幕 |
+| `logout` | 登出，設了 `WEB_PASSWORD` 才顯示 |
+
+例如 `http://localhost:6080/?bar=action,clipboard,logout`，或用 `-e TOP_BAR=action,logout` 套用到每個頁面；網址優先。`?bar=none` 頂端列和 dock 都不顯示，給用 API 自己做控制介面的頁面使用。
+
+放在 `<iframe>` 裡時頂端列會變精簡，外層頁面可以用 `postMessage` 讀取和切換模式：
+
+```html
+<iframe id="desk" src="https://desk.example.com/?bar=action"
+        allow="clipboard-read; clipboard-write; fullscreen"
+        style="width: 100%; height: 720px; border: 0"></iframe>
+<script>
+  const desk = document.getElementById('desk');
+  const origin = 'https://desk.example.com';
+  window.addEventListener('message', (e) => {
+    if (e.origin === origin && e.data.type === 'deskduet:state') {
+      console.log('control:', e.data.control, 'recording:', e.data.recording);
+    }
+  });
+  desk.addEventListener('load', () => {
+    desk.contentWindow.postMessage({ type: 'deskduet:get' }, origin);
+  });
+  function giveToAgent() {
+    desk.contentWindow.postMessage({ type: 'deskduet:control', mode: 'agent' }, origin);
+  }
+</script>
+```
+
+`deskduet:get` 詢問目前狀態，`deskduet:control` 切換模式。回覆和之後每次變化都以 `{"type": "deskduet:state", "control", "agentPaused", "recording", "agentAction"}` 送出，而且只送給外層頁面最後一則訊息的 origin。設了 `WEB_PASSWORD` 時登入 cookie 是 `SameSite=Strict`，外層頁面必須跟 DeskDuet 同一個 site，例如放在同一個 reverse proxy 後面。
 
 ### Browser API
 

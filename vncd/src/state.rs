@@ -13,6 +13,7 @@ use crate::activity::{Activity, AgentAction};
 use crate::agent::{Action, Agent};
 use crate::clipboard::ClipboardHub;
 use crate::config::{Config, DISPLAY, Resolution};
+use crate::control::{Control, Mode, NoRecording, Recording};
 use crate::procs;
 use crate::programs;
 use crate::supervisor::Supervisor;
@@ -149,8 +150,12 @@ pub struct AppState {
     restart_lock: tokio::sync::Mutex<()>,
     /// When `/websockify` last forwarded bytes from a VNC client.
     vnc_input: Mutex<Option<tokio::time::Instant>>,
-    /// The agents' last action and the person's pause.
+    /// The agents' last action.
     activity: Activity,
+    /// Who controls the desktop; `person` is the pause.
+    control: Control,
+    /// Told about every change of control; reports whether it records.
+    recording: Arc<dyn Recording>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -162,6 +167,8 @@ pub struct StateConfig {
     pub webrtc_available: bool,
     /// A web password guards the page, so the dock offers to log out.
     pub web_password: bool,
+    /// `TOP_BAR`: the top bar's items, unless the page URL names them.
+    pub top_bar: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -171,8 +178,12 @@ pub struct StateData {
     pub width: u32,
     pub height: u32,
     pub config: StateConfig,
-    /// The person paused the agents.
+    /// Who controls the desktop.
+    pub control: Mode,
+    /// The agents are paused: the control mode is `person`.
     pub agent_paused: bool,
+    /// Agent input is being recorded.
+    pub recording: bool,
     pub agent_action: Option<AgentAction>,
 }
 
@@ -199,6 +210,7 @@ impl AppState {
         clipboard: Arc<ClipboardHub>,
     ) -> Arc<Self> {
         let (event, _) = watch::channel(0);
+        let cfg_control = cfg.control;
         Arc::new(Self {
             resolution: Mutex::new(cfg.initial_resolution()),
             cfg,
@@ -213,6 +225,8 @@ impl AppState {
             restart_lock: tokio::sync::Mutex::new(()),
             vnc_input: Mutex::new(None),
             activity: Activity::default(),
+            control: Control::new(cfg_control),
+            recording: Arc::new(NoRecording),
         })
     }
 
@@ -301,8 +315,11 @@ impl AppState {
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
                 webrtc_available: self.webrtc().is_some(),
                 web_password: self.cfg.web_password.is_some(),
+                top_bar: self.cfg.top_bar.clone(),
             },
-            agent_paused: self.activity.paused(),
+            control: self.control.mode(),
+            agent_paused: self.control.paused(),
+            recording: self.recording.recording(),
             agent_action: self.activity.last(),
         }
     }
@@ -352,10 +369,37 @@ impl AppState {
         *self.resolution.lock().unwrap()
     }
 
-    /// Pause or resume every agent's input.
+    pub fn control(&self) -> Mode {
+        self.control.mode()
+    }
+
+    /// Set who controls the desktop.
+    pub fn set_control(&self, mode: Mode) {
+        let changed = self.control.set(mode);
+        self.control_changed(changed);
+    }
+
+    /// Pause (the `person` mode) or resume every agent's input.
     pub fn set_agent_paused(&self, paused: bool) {
-        if self.activity.set_paused(paused) {
-            info!("agent input {}", if paused { "paused" } else { "resumed" });
+        let changed = if paused {
+            self.control.pause()
+        } else {
+            self.control.resume()
+        };
+        self.control_changed(changed);
+    }
+
+    /// The person used the desktop: in `agent` mode they take over.
+    pub fn person_input(&self) {
+        let changed = self.control.person_input();
+        self.control_changed(changed);
+    }
+
+    fn control_changed(&self, changed: bool) {
+        if changed {
+            let mode = self.control.mode();
+            info!("control mode is now {}", mode.as_str());
+            self.recording.control_changed(mode);
             self.notify();
         }
     }
@@ -363,7 +407,7 @@ impl AppState {
 
 impl crate::mcp::InputGate for AppState {
     fn paused(&self) -> bool {
-        self.activity.paused()
+        self.control.paused()
     }
 
     fn acted(&self, actions: &[Action]) {

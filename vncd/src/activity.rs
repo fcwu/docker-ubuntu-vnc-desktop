@@ -1,8 +1,7 @@
-//! What the agents did last and whether the person paused them, for the
-//! web client's "Agent working" line and pointer.
+//! What the agents did last, for the web client's "Agent working" line and
+//! pointer. The pause is the `person` control mode, in `control.rs`.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -155,23 +154,13 @@ struct Last {
     action: Option<(Summary, Instant)>,
 }
 
-/// Shared by every agent: one pause, one last action.
+/// Shared by every agent: one last action.
 #[derive(Default)]
 pub struct Activity {
-    paused: AtomicBool,
     last: Mutex<Last>,
 }
 
 impl Activity {
-    pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
-    }
-
-    /// Set the pause; true when it changed.
-    pub fn set_paused(&self, paused: bool) -> bool {
-        self.paused.swap(paused, Ordering::SeqCst) != paused
-    }
-
     /// Note a request that ran; true when it held any action.
     pub fn record(&self, actions: &[Action]) -> bool {
         let Some(s) = describe(actions) else {
@@ -287,9 +276,5 @@ mod tests {
         let l = a.last().unwrap();
         assert_eq!((l.seq, l.x, l.y, l.click), (2, Some(10), Some(20), false));
         assert_eq!(l.text, "Pressed a");
-        assert!(!a.paused());
-        assert!(a.set_paused(true));
-        assert!(!a.set_paused(true));
-        assert!(a.paused());
     }
 }

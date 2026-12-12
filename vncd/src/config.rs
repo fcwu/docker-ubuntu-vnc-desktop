@@ -124,6 +124,11 @@ pub struct Config {
     /// `AGENT_API`, on unless set false: serve screenshots, input
     /// injection, the window list, the MCP endpoint and the Browser API.
     pub agent_api: bool,
+    /// `CONTROL`: who controls the desktop at start, `shared` by default.
+    pub control: crate::control::Mode,
+    /// `TOP_BAR`: the top bar's items for every page, `none` for no bar
+    /// and no dock; unset keeps the dock.
+    pub top_bar: Option<String>,
 }
 
 impl Config {
@@ -207,6 +212,13 @@ impl Config {
                 .map(|v| parse_bool("AGENT_API", &v))
                 .transpose()?
                 .unwrap_or(true),
+            control: get("CONTROL")
+                .map(|v| crate::control::Mode::parse(&v))
+                .transpose()?
+                .unwrap_or(crate::control::Mode::Shared),
+            top_bar: get("TOP_BAR")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             user,
             home,
         })
@@ -362,6 +374,21 @@ mod tests {
             e.contains("xfce4") && e.contains("gnome") && e.contains("labwc"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn control_and_top_bar() {
+        use crate::control::Mode;
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.control, Mode::Shared);
+        assert_eq!(c.top_bar, None);
+        assert_eq!(cfg(&[("CONTROL", "agent")]).unwrap().control, Mode::Agent);
+        assert_eq!(cfg(&[("CONTROL", "Person")]).unwrap().control, Mode::Person);
+        let e = cfg(&[("CONTROL", "robot")]).unwrap_err().to_string();
+        assert!(e.contains("CONTROL"), "{e}");
+        let c = cfg(&[("TOP_BAR", " control,logout ")]).unwrap();
+        assert_eq!(c.top_bar.as_deref(), Some("control,logout"));
+        assert_eq!(cfg(&[("TOP_BAR", "  ")]).unwrap().top_bar, None);
     }
 
     #[test]

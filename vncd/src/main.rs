@@ -8,6 +8,7 @@ mod browser;
 mod clipboard;
 mod conf_d;
 mod config;
+mod control;
 mod exec;
 mod gnome;
 mod homefs;

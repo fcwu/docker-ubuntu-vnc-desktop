@@ -106,6 +106,8 @@ docker run -d -p 6080:80 \
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `AGENT_API` | `true` | `false` turns off the screenshot, input, MCP and browser endpoints for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `CONTROL` | `shared` | Who controls the desktop at start: `person`, `agent` or `shared`; see [Who controls the desktop](#who-controls-the-desktop) |
+| `TOP_BAR` | | Show the top bar instead of the dock on every page, e.g. `action,logout`, or `none` for no controls; see [Top bar](#top-bar) |
 | `RESOLUTION` | follows the browser window | Fixed screen size such as `1920x1080` |
 | `VNC_PASSWORD` | | Password for VNC viewers on port 5900 only; see [Passwords](#passwords) |
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
@@ -270,6 +272,60 @@ While an agent acts, the page draws its pointer with an "Agent" label and a ripp
 Click "Pause agent" in the dock to stop all agents without closing their sessions. While paused, `/api/input`, `/api/type` and the MCP input tools answer `423 Locked` with "Paused by the user"; MCP clients get it as a tool error the model can read. Screenshots and the window list keep working, so the agent can see what you did. Click "Resume" to let it go on. To pause as soon as you use the desktop yourself, turn on "Pause agent when I take over" in the dock settings: moving the mouse, clicking, scrolling or typing on the desktop then pauses an agent that acted in the last 30 seconds.
 
 `GET /api/state` reports `agentPaused` and the last action as `agentAction`. Scripts can pause with `POST /api/agent/pause` and `{"paused": true}`. The Browser API is not paused.
+
+### Who controls the desktop
+
+The desktop is in one of three control modes:
+
+| Mode | You | Agents |
+|------|-----|--------|
+| `person` | full control | input refused with `423 Locked`; screenshots, the window list and reads still work |
+| `agent` | you watch; your first mouse movement, click, scroll or key press on the desktop switches to `person` at once | full control |
+| `shared` | full control | full control, the default |
+
+`CONTROL` sets the mode at start. `person` is the pause: "Pause agent" switches to `person` and "Resume" goes back to the mode it left. `GET /api/control` reads the mode and `PUT /api/control` with `{"mode": "agent"}` sets it, behind the web password like the rest of the API; `/api/state` reports it as `control`. There is no MCP tool for it, so an agent cannot give itself control.
+
+While an agent drives in `agent` mode, recording of its input will be forced on once action recording lands; the top bar's recording dot shows it.
+
+### Top bar
+
+For a page that embeds DeskDuet, or a person who wants the control mode always in sight, the web client can show a bar at the top instead of the dock. It appears only when the page URL has `?bar=` or `TOP_BAR` is set, so the dock stays for everyone else. The bar always shows the control mode with a one-click switch for each mode and a recording dot. List the other items you want, separated by commas:
+
+| Item | Shows |
+|------|-------|
+| `action` | the agent's last action |
+| `pause` | Pause agent and Resume |
+| `activity` | the recorded actions, once action recording lands |
+| `clipboard` | the desktop's clipboard text |
+| `fullscreen` | full screen |
+| `logout` | log out, when `WEB_PASSWORD` is set |
+
+For example `http://localhost:6080/?bar=action,clipboard,logout`, or `-e TOP_BAR=action,logout` for every page; the URL wins. `?bar=none` shows neither bar nor dock, for a host page that builds its own controls on the API.
+
+Inside an `<iframe>` the bar is compact, and the host page can read and switch the mode with `postMessage`:
+
+```html
+<iframe id="desk" src="https://desk.example.com/?bar=action"
+        allow="clipboard-read; clipboard-write; fullscreen"
+        style="width: 100%; height: 720px; border: 0"></iframe>
+<script>
+  const desk = document.getElementById('desk');
+  const origin = 'https://desk.example.com';
+  window.addEventListener('message', (e) => {
+    if (e.origin === origin && e.data.type === 'deskduet:state') {
+      console.log('control:', e.data.control, 'recording:', e.data.recording);
+    }
+  });
+  desk.addEventListener('load', () => {
+    desk.contentWindow.postMessage({ type: 'deskduet:get' }, origin);
+  });
+  function giveToAgent() {
+    desk.contentWindow.postMessage({ type: 'deskduet:control', mode: 'agent' }, origin);
+  }
+</script>
+```
+
+`deskduet:get` asks for the state and `deskduet:control` switches the mode. The answer and every later change arrive as `{"type": "deskduet:state", "control", "agentPaused", "recording", "agentAction"}`, sent only to the origin of the host page's last message. With `WEB_PASSWORD` the login cookie is `SameSite=Strict`, so the host page must be on the same site as DeskDuet, for example behind the same reverse proxy.
 
 ### Browser API
 

@@ -1,0 +1,27 @@
+## Context
+
+`develop` has #363's pause: an `AtomicBool` in `activity::Activity`, read by `api_input`, agent `/api/type` and the MCP gate, set by `POST /api/agent/pause`, reported as `agentPaused`. The web client is two pages: `index.html` with `app.js`, which polls `/api/state` and sizes the desktop to its noVNC `<iframe>`, and noVNC's `vnc.html` inside that frame, where `vncd-hook.js` and the dock (`vncd-dock.js`) run next to the canvas. Recording (#362, PR #371) is not merged.
+
+## Goals / Non-Goals
+
+**Goals:** one state for who controls the desktop; an API to read and set it that agents cannot reach through MCP; a top bar that host pages turn on and trim; a `postMessage` interface for host pages; the switch to `person` the moment the person takes the mouse in `agent` mode.
+
+**Non-Goals:** per-agent control, stopping agents that hold the password from calling `PUT /api/control` over HTTP (as with the pause, this is a courtesy between the person and their agent, not a security boundary), pausing the CDP Browser API, keeping the mode across restarts, recording itself (#371).
+
+## Decisions
+
+- **Person mode is the pause.** `control::Control` holds the mode and the mode to resume to; `Activity` loses its pause flag. `paused()` everywhere means "mode is `person`". `/api/agent/pause` stays for the dock and old clients: every switch to `person`, from the pause, `PUT /api/control` or the person taking over, remembers the current mode, and resuming goes back to it. After a start with `CONTROL=person` resume goes to `shared`. A check in the browser found the first version, where `PUT /api/control {"mode":"person"}` forgot the mode, sent "Resume" after a take over to `shared` instead of back to the agent. There is one state, so the dock, the bar and the API never disagree.
+- **Mode names are lowercase words**, `person`, `agent`, `shared`, in `CONTROL`, the API and `postMessage`. An unknown `CONTROL` value stops vncd at start, like other bad settings.
+- **`/api/control` uses the `/api/type` guard.** It is served with `AGENT_API` off and behind a reverse proxy; `PUT` must be JSON and not cross-site. The guard skips the JSON check for `GET`. There is no MCP tool, so an agent that only speaks MCP cannot give itself control.
+- **The switch from `agent` to `person` happens in the page.** The dock module runs in the noVNC frame whether the dock or the bar is shown, and already watches the person's pointer, wheel and keys on the desktop for the "Pause agent when I take over" setting. In `agent` mode the first such trusted event calls `PUT /api/control {"mode":"person"}` with no prompt. vncd also switches when the page's own input method bridge types (`/api/type` with `X-Vncd-Client: page`), so text that never raises a key event counts too. Once #371 lands, its VNC input follower can call the same `AppState::person_input()` for clients that do not run the page.
+- **Recording behind a seam.** `control::Recording` has `control_changed(mode)` and `recording()`. `AppState` calls `control_changed` after every change and puts `recording()` in `/api/state`. The default `NoRecording` does nothing and reports false. #371 implements it on its recorder: in `agent` mode it records agent input whatever `RECORD` says, and `recording()` is true while it does.
+- **The bar lives in the outer page.** `index.html` loads `vncd-bar.js`, which puts the bar above the noVNC `<iframe>` and shrinks the frame by its height. `app.js` already sizes the desktop to the frame, so the desktop fits below the bar with no other change, and the outer page is the window a host page talks to. The bar reads `/api/state` with its own long poll, `fullscreen` makes the outer page full screen, `clipboard` edits noVNC's clipboard field in the same-origin frame, `logout` posts `/api/logout`.
+- **Which bar.** `?bar=` on the page URL wins over `TOP_BAR`, reported as `config.topBar`. A value lists item names separated by commas; unknown names are ignored, so a page written for a later version still works. An empty value or `control` alone shows only the always items. `none` shows neither bar nor dock. With neither set, the bar is off and the dock shows. The outer page passes `vncd_bar=1` to the frame when a bar or `none` is chosen, and the dock module then keeps only its pointer overlay and the automatic switch.
+- **Compact in an iframe.** `window.top !== window` makes the bar 28 pixels high with shorter labels; on its own page it is 40 pixels.
+- **`postMessage` interface.** The outer page accepts messages from `window.parent` only. `{type:"deskduet:get"}` asks for the state; `{type:"deskduet:control", mode}` switches. The answer, and every later change, is `{type:"deskduet:state", control, agentPaused, recording, agentAction}`, sent to the origin of the last message the host sent, never to `*`, so a page that never spoke to DeskDuet learns nothing. With a web password the session cookie is `SameSite=Strict`, so only a same-site host can embed a logged-in DeskDuet at all.
+
+## Risks / Trade-offs
+
+- An agent with the web password can call `PUT /api/control` over HTTP. The bar shows the mode, so the person sees it.
+- The automatic switch needs the page: a person typing through a plain VNC client does not switch the mode until #371's input follower calls `person_input()`.
+- A pointer that crosses the desktop on its way to the bar in `agent` mode switches to `person`. That pointer moves the desktop's cursor too, so the agent would be disturbed anyway.

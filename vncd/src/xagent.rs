@@ -21,9 +21,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-use crate::agent::{
-    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, WindowList,
-};
+use crate::agent::{self, Agent, Picture, PixelFormat, Step, Watch, WindowList};
 use crate::config::DISPLAY;
 
 /// Time for clients to apply a `MappingNotify` before a borrowed keycode is
@@ -57,8 +55,8 @@ impl Agent for XAgent {
         })
     }
 
-    fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
-        self.with_conn(|conn, screen| screenshot(conn, screen, max))
+    fn picture(&self) -> Result<Picture> {
+        self.with_conn(picture)
     }
 
     fn run(&self, steps: &[Step]) -> Result<()> {
@@ -84,11 +82,6 @@ impl Agent for XAgent {
     fn watch(&self) -> Result<Box<dyn Watch>> {
         Ok(Box::new(XWatch::connect()?))
     }
-}
-
-fn screenshot(conn: &RustConnection, screen: usize, max: Bounds) -> Result<Screenshot> {
-    let p = picture(conn, screen)?;
-    Screenshot::from_rgb(&p.rgb, p.width, p.height, max)
 }
 
 /// The screen as it changes, from DAMAGE reports on the root window, on
@@ -470,6 +463,7 @@ fn windows(conn: &RustConnection, screen: usize) -> Result<WindowList> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Bounds;
     use std::sync::mpsc;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{CreateWindowAux, EventMask, InputFocus, PropMode, WindowClass};

@@ -106,6 +106,9 @@ docker run -d -p 6080:80 \
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
 | `AGENT_API` | `true` | `false` turns off the screenshot, input, MCP and browser endpoints for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `RECORD` | `agent` | Record the screen around input: `agent` for agent input, `all` for the person's input too, `off` for nothing; see [Activity log](#activity-log) |
+| `RECORD_TEXT` | `false` | `true` stores typed text in the activity log; otherwise only how many characters were typed |
+| `ACTION_LOG_DIR` | | Also write the activity log to this directory as `<seq>.json` and `<seq>.jpg` |
 | `RESOLUTION` | follows the browser window | Fixed screen size such as `1920x1080` |
 | `VNC_PASSWORD` | | Password for VNC viewers on port 5900 only; see [Passwords](#passwords) |
 | `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
@@ -270,6 +273,36 @@ While an agent acts, the page draws its pointer with an "Agent" label and a ripp
 Click "Pause agent" in the dock to stop all agents without closing their sessions. While paused, `/api/input`, `/api/type` and the MCP input tools answer `423 Locked` with "Paused by the user"; MCP clients get it as a tool error the model can read. Screenshots and the window list keep working, so the agent can see what you did. Click "Resume" to let it go on. To pause as soon as you use the desktop yourself, turn on "Pause agent when I take over" in the dock settings: moving the mouse, clicking, scrolling or typing on the desktop then pauses an agent that acted in the last 30 seconds.
 
 `GET /api/state` reports `agentPaused` and the last action as `agentAction`. Scripts can pause with `POST /api/agent/pause` and `{"paused": true}`. The Browser API is not paused.
+
+### Activity log
+
+DeskDuet records what the screen showed around each input, so you can see afterwards what an agent did and why. Open it with the Activity button in the dock.
+
+- Input opens a recording window. The screen just before the input is kept, then a sample every 500 ms is kept only when it differs from the last kept frame, and the screen 5 seconds after the last input is always kept. A blinking cursor or a clock does not count as a change.
+- Each frame lists the inputs since the one before it, who made them, agent or person, and the agent's reason. Agents give the reason as `note` on `/api/input` or on any MCP tool:
+
+```shell
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{
+  "note": "open the login form",
+  "actions": [{"type": "click", "x": 640, "y": 400}]}'
+curl -H 'Authorization: Bearer secret' 'http://localhost:6080/api/actions?since=0'
+curl -H 'Authorization: Bearer secret' -o frame.jpg http://localhost:6080/api/actions/12.jpg
+```
+
+- `RECORD=agent`, the default, records windows opened by agents only; `RECORD=all` also the person's clicks and keys; `RECORD=off` nothing.
+- `RECORD` only sets the mode at start. Change it while the desktop runs with the buttons in the Activity panel or over HTTP; turning it off ends the current recording at once:
+
+```shell
+curl -H 'Authorization: Bearer secret' http://localhost:6080/api/record
+curl -X PUT -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  http://localhost:6080/api/record -d '{"mode": "off"}'
+```
+
+- There is no MCP tool for the mode on purpose: an agent should not be able to turn off the record of its own actions.
+- The MCP tools `exec`, `write_file` and `clipboard_set` count as agent input too. A file is listed by its path and size, never its content.
+- Typed text, `exec` commands and clipboard text are not stored unless `RECORD_TEXT=true`, only their length, since `vncd` cannot tell a password from anything else. Frames show whatever was on the screen; they are behind the web password like everything else.
+- The last 500 records, at most 64 MiB of frames, are kept in memory. Set `ACTION_LOG_DIR` to keep them on disk as well.
+- `RECORD_AFTER_MS`, `RECORD_INTERVAL_MS` and `RECORD_THRESHOLD`, a percentage of changed pixels, tune the window; their defaults are `5000`, `500` and `0.1`.
 
 ### Browser API
 

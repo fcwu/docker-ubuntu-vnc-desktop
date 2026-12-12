@@ -21,13 +21,19 @@ pub const MAX_SCROLL: i32 = 50;
 /// `spawn_blocking`.
 pub trait Agent: Send + Sync + 'static {
     fn screen_size(&self) -> Result<(u32, u32)>;
-    fn screenshot(&self, max: Bounds) -> Result<Screenshot>;
+    /// The whole screen now, as packed RGB.
+    fn picture(&self) -> Result<Picture>;
     fn run(&self, steps: &[Step]) -> Result<()>;
     fn windows(&self) -> Result<WindowList>;
 
     /// Pictures of the screen as it changes, for `wait`. The watch has
     /// its own connection and holds no lock that input needs.
     fn watch(&self) -> Result<Box<dyn Watch>>;
+
+    fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
+        let p = self.picture()?;
+        Screenshot::from_rgb(&p.rgb, p.width, p.height, max)
+    }
 
     /// Type text the user composed with an input method (`/api/type`).
     fn type_text(&self, syms: Vec<u32>, _text: &str) -> Result<()> {
@@ -173,6 +179,8 @@ pub enum Action {
 #[serde(deny_unknown_fields)]
 pub struct InputRequest {
     pub actions: Vec<Action>,
+    /// Why the agent acts, for the action log.
+    pub note: Option<String>,
 }
 
 /// A low-level step for the backend.
@@ -393,6 +401,23 @@ const KEY_NAMES: &[(&str, u32)] = &[
     ("num_lock", 0xff7f),
     ("scroll_lock", 0xff14),
 ];
+
+/// Name of a keysym in xdotool style, such as `Return` or `F5`, for the
+/// action log. Unnamed keysyms are written in hex.
+pub fn keysym_name(sym: u32) -> String {
+    if (0xffbe..0xffbe + 24).contains(&sym) {
+        return format!("F{}", sym - 0xffbe + 1);
+    }
+    match KEY_NAMES.iter().find(|(_, s)| *s == sym) {
+        Some((n, _)) => {
+            let mut c = n.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        }
+        None => format!("0x{sym:x}"),
+    }
+}
 
 /// Parse a key or chord such as `Return`, `ctrl+shift+t` or `super`.
 pub fn parse_keys(keys: &str) -> Result<Vec<u32>> {

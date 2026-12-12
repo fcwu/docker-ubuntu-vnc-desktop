@@ -114,6 +114,20 @@ const css = `
 .vncd_agent_ripple { position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
   border: 3px solid #e95420; box-sizing: border-box; animation: vncd_agent_ripple 0.6s ease-out forwards; }
 @keyframes vncd_agent_ripple { from { transform: scale(0.2); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
+#vncd_dock_pop_activity { width: 400px; max-width: 400px; }
+#vncd_dock_pop_activity h3 { display: flex; justify-content: space-between; }
+.vncd_act_list { max-height: 60vh; overflow-y: auto; }
+.vncd_act_modes { padding: 4px 0 8px; }
+.vncd_act { display: flex; gap: 10px; padding: 8px 0; font-size: 12px; }
+.vncd_act + .vncd_act { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.vncd_act img { width: 128px; flex: none; align-self: flex-start; border-radius: 4px; cursor: zoom-in;
+  background: #000; }
+.vncd_act_meta { min-width: 0; overflow-wrap: anywhere; }
+.vncd_act_meta small { margin: 0 0 3px; }
+.vncd_act_who { font-weight: 600; margin-right: 4px; }
+.vncd_act_who.vncd_agent { color: #ff9b73; }
+.vncd_act_note { color: #a9a9b3; font-style: italic; }
+.vncd_act_empty { color: #a9a9b3; font-size: 12px; padding: 8px 0; }
 #vncd_dock_notice button { appearance: none; background: none; border: 0; padding: 0; font: inherit;
   color: #ff8a5c; font-weight: 500; cursor: pointer; }
 `;
@@ -133,6 +147,7 @@ const ICON = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3' +
     'M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
   pin: '<path d="M12 17v5M9 3h6l-1 7 4 3H6l4-3z"/>',
+  activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
 };
 const svg = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -162,6 +177,7 @@ wrap.innerHTML = `
     ${button('drag', 'drag', _('Move/Drag viewport'))}
     ${button('pop:keys', 'keys', _('Extra keys'))}
     ${button('pop:clipboard', 'clipboard', _('Clipboard'))}
+    ${button('pop:activity', 'activity', _('Activity'))}
     <div class="vncd_dock_sep"></div>
     ${button('fit', 'fit', _('Fit desktop to window'))}
     ${button('fullscreen', 'fullscreen', _('Full screen'))}
@@ -183,6 +199,15 @@ wrap.innerHTML = `
     <h3>${esc(_('Clipboard'))}</h3>
     <small>${esc(_('Text copied on the desktop shows here; text typed here goes to the desktop.'))}</small>
     <textarea spellcheck="false"></textarea>
+  </div>
+  <div class="vncd_dock_pop" id="vncd_dock_pop_activity" hidden>
+    <h3><span>${esc(_('Activity'))}</span><span class="vncd_act_state"></span></h3>
+    <div class="vncd_dock_keys vncd_act_modes" role="radiogroup" aria-label="${esc(_('Record'))}">
+      <button data-mode="off" role="radio">${esc(_('Off'))}</button>
+      <button data-mode="agent" role="radio">${esc(_('Agent'))}</button>
+      <button data-mode="all" role="radio">${esc(_('Agent and person'))}</button>
+    </div>
+    <div class="vncd_act_list"><div class="vncd_act_empty">${esc(_('Nothing recorded yet.'))}</div></div>
   </div>
   <div class="vncd_dock_pop" id="vncd_dock_pop_settings" hidden>
     <h3>${esc(_('Screen'))}</h3>
@@ -337,6 +362,7 @@ handle.addEventListener('click', show);
 // Popovers
 
 function closePops() {
+  stopActivity();
   wrap.querySelectorAll('.vncd_dock_pop').forEach((p) => { p.hidden = true; });
   dock.querySelectorAll('[data-action^="pop:"]').forEach((b) => b.classList.remove('vncd_on'));
   openPop = null;
@@ -357,7 +383,141 @@ function togglePop(name) {
     const text = $('noVNC_clipboard_text');
     wrap.querySelector('textarea').value = text ? text.value : '';
   }
+  if (name === 'activity') startActivity();
   sync();
+}
+
+// ---------------------------------------------------------------------------
+// Activity: the action log of /api/actions, newest first
+
+const ACTIVITY_POLL_MS = 2000;
+const ACTIVITY_MAX = 100;
+const ACTIVITY_INPUTS = 5;
+const actList = wrap.querySelector('.vncd_act_list');
+const actState = wrap.querySelector('.vncd_act_state');
+let actSince = 0;
+let actTimer = null;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function describeInput(i) {
+  const at = i.x !== undefined ? ` ${_('at')} ${i.x},${i.y}` : '';
+  switch (i.action) {
+    case 'click': {
+      const b = i.button && i.button !== 'left' ? `${i.button} ` : '';
+      const n = i.count > 1 ? ` x${i.count}` : '';
+      return `${_('click')} ${b}${at.trim()}${n}`;
+    }
+    case 'type':
+      return i.text !== undefined ? `${_('type')} "${i.text}"` : `${_('type')} ${i.chars} ${_('characters')}`;
+    case 'key': return `${_('key')} ${i.keys}`;
+    case 'scroll': return `${_('scroll')} ${i.dx},${i.dy}${at}`;
+    case 'move': return `${_('move to')} ${i.x},${i.y}`;
+    case 'drag': return `${_('drag')} ${i.from} → ${i.to}`;
+    case 'wait': return `${_('wait')} ${i.ms} ms`;
+    case 'exec':
+      return i.command !== undefined ? `${_('run')} "${i.command}"` : `${_('run')} ${i.chars} ${_('characters')}`;
+    case 'clipboard_set':
+      return i.text !== undefined ? `${_('copy')} "${i.text}"` : `${_('copy')} ${i.chars} ${_('characters')}`;
+    case 'write_file': return `${_('write')} ${i.path} (${i.bytes} B)`;
+    case 'down': case 'up': return `${i.action} ${i.button}`;
+    default: return i.action;
+  }
+}
+
+const KIND = { before: 'Before', change: 'Changed', settled: 'Settled', event: '' };
+
+function renderRecord(r) {
+  const row = el('div', 'vncd_act');
+  if (r.width) {
+    const img = el('img');
+    img.loading = 'lazy';
+    img.alt = '';
+    img.src = apiUrl(`actions/${r.seq}.jpg`);
+    img.addEventListener('click', () => window.open(img.src, '_blank', 'noopener'));
+    row.appendChild(img);
+  }
+  const meta = el('div', 'vncd_act_meta');
+  const head = [new Date(r.time).toLocaleTimeString()];
+  if (KIND[r.kind]) head.push(_(KIND[r.kind]));
+  if (r.changed !== undefined) head.push(`${r.changed}%`);
+  meta.appendChild(el('small', null, head.join(' · ')));
+  if (r.event) meta.appendChild(el('div', null, r.event));
+  for (const i of r.inputs.slice(0, ACTIVITY_INPUTS)) {
+    const line = el('div');
+    line.appendChild(el('span', 'vncd_act_who' + (i.who === 'agent' ? ' vncd_agent' : ''),
+      i.who === 'agent' ? _('Agent') : _('Person')));
+    line.appendChild(document.createTextNode(describeInput(i)));
+    if (i.note) line.appendChild(el('div', 'vncd_act_note', i.note));
+    meta.appendChild(line);
+  }
+  if (r.inputs.length > ACTIVITY_INPUTS) {
+    meta.appendChild(el('div', 'vncd_act_note', `${r.inputs.length - ACTIVITY_INPUTS} ${_('more')}`));
+  }
+  row.appendChild(meta);
+  return row;
+}
+
+function showMode(mode) {
+  wrap.querySelectorAll('[data-mode]').forEach((b) => {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('vncd_on', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  if (mode === 'off') actState.textContent = _('Recording is off');
+}
+
+// The recording mode; deliberately not something an agent can change.
+async function setMode(mode) {
+  try {
+    const res = await fetch(apiUrl('record'), {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    });
+    showMode((await res.json()).data.mode);
+  } catch (e) {
+    // the next poll shows the mode the server has
+  }
+  pollActivity();
+}
+wrap.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+async function pollActivity() {
+  let d;
+  try {
+    const res = await fetch(apiUrl('actions', 'since=' + actSince),
+      { credentials: 'same-origin', cache: 'no-store' });
+    d = (await res.json()).data;
+  } catch (e) {
+    return;
+  }
+  actState.textContent = d.recording ? _('Recording') : '';
+  showMode(d.mode);
+  const records = d.records.slice(-ACTIVITY_MAX);
+  if (records.length) actList.querySelector('.vncd_act_empty')?.remove();
+  for (const r of records) {
+    actList.prepend(renderRecord(r));
+    actSince = r.seq;
+  }
+  while (actList.children.length > ACTIVITY_MAX) actList.lastChild.remove();
+}
+
+function startActivity() {
+  stopActivity();
+  pollActivity();
+  actTimer = setInterval(pollActivity, ACTIVITY_POLL_MS);
+}
+
+function stopActivity() {
+  clearInterval(actTimer);
+  actTimer = null;
 }
 
 // ---------------------------------------------------------------------------

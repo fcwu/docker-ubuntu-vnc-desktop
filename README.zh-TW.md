@@ -100,6 +100,9 @@ docker run -d -p 6080:80 \
 | `HTTP_PORT` | `80` | 容器內網頁用戶端的 port |
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
 | `AGENT_API` | `true` | 設 `false` 關閉給 AI agent 用的截圖、輸入、MCP 和瀏覽器 endpoint；見 [Agent API 與 MCP](#agent-api-與-mcp) |
+| `RECORD` | `agent` | 記錄輸入前後的畫面：`agent` 只記 agent 的輸入，`all` 連人的輸入也記，`off` 不記；見 [活動紀錄](#活動紀錄) |
+| `RECORD_TEXT` | `false` | 設 `true` 在活動紀錄裡存打的文字；否則只存打了幾個字 |
+| `ACTION_LOG_DIR` | | 另外把活動紀錄寫到這個目錄，檔名是 `<seq>.json` 和 `<seq>.jpg` |
 | `RESOLUTION` | 跟著瀏覽器視窗 | 固定解析度，例如 `1920x1080` |
 | `VNC_PASSWORD` | | 只給連 5900 port 的 VNC viewer 用，見[密碼](#密碼) |
 | `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
@@ -264,6 +267,36 @@ Agent 操作時，網頁會畫出它的游標，標著「Agent」，點擊的位
 按 dock 上的「Pause agent」可以暫停所有 agent，不必關掉它們的 session。暫停期間，`/api/input`、`/api/type` 和 MCP 的輸入工具都會回 `423 Locked` 和「Paused by the user」；MCP client 會收到模型讀得懂的工具錯誤。截圖和視窗清單照常運作，agent 可以看到你做了什麼。按「Resume」讓它繼續。想要一動手就暫停，可以在 dock 設定打開「Pause agent when I take over」：在桌面上移動滑鼠、點擊、捲動或打字，會暫停 30 秒內有動作的 agent。
 
 `GET /api/state` 會回報 `agentPaused`，最後一個動作放在 `agentAction`。Script 可以用 `POST /api/agent/pause` 送 `{"paused": true}` 來暫停。Browser API 不受暫停影響。
+
+### 活動紀錄
+
+DeskDuet 會記下每次輸入前後畫面的樣子，事後可以看到 agent 做了什麼、為什麼做。用 dock 上的 Activity 按鈕打開。
+
+- 輸入會開始一段錄製。輸入前一刻的畫面一定保留，接著每 500 ms 取樣一次，跟上一張保留的畫面差夠多才保留，最後一次輸入後 5 秒的畫面也一定保留。游標閃爍或時鐘跳動不算變化。
+- 每張畫面列出它和上一張之間的輸入、是誰做的、agent 還是人，以及 agent 給的理由。Agent 在 `/api/input` 或任何 MCP 工具加上 `note` 就是理由：
+
+```shell
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/input -d '{
+  "note": "open the login form",
+  "actions": [{"type": "click", "x": 640, "y": 400}]}'
+curl -H 'Authorization: Bearer secret' 'http://localhost:6080/api/actions?since=0'
+curl -H 'Authorization: Bearer secret' -o frame.jpg http://localhost:6080/api/actions/12.jpg
+```
+
+- 預設 `RECORD=agent` 只記 agent 開始的錄製；`RECORD=all` 連人的點擊和按鍵也記；`RECORD=off` 什麼都不記。
+- `RECORD` 只決定啟動時的模式。桌面執行中可以用 Activity 面板的按鈕或 HTTP 切換；關掉時，進行中的錄製會立刻結束：
+
+```shell
+curl -H 'Authorization: Bearer secret' http://localhost:6080/api/record
+curl -X PUT -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' \
+  http://localhost:6080/api/record -d '{"mode": "off"}'
+```
+
+- 模式刻意不提供 MCP 工具：agent 不該能關掉記錄它自己動作的紀錄。
+- MCP 的 `exec`、`write_file` 和 `clipboard_set` 也算 agent 的輸入。檔案只記路徑和大小，不記內容。
+- 打的文字、`exec` 的指令和剪貼簿的文字預設只記長度，要設 `RECORD_TEXT=true` 才存內容，因為 `vncd` 分不出哪個是密碼。畫面會照實拍下螢幕上的東西，跟其他路徑一樣受 web 密碼保護。
+- 記憶體裡保留最近 500 筆、最多 64 MiB 的畫面。設 `ACTION_LOG_DIR` 可以同時存到磁碟。
+- `RECORD_AFTER_MS`、`RECORD_INTERVAL_MS` 和 `RECORD_THRESHOLD` 調整錄製方式，最後一個是變動像素的百分比；預設分別是 `5000`、`500` 和 `0.1`。
 
 ### Browser API
 

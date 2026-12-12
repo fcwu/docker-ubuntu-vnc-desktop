@@ -30,6 +30,7 @@ tower-http = { version = "0.6", features = ["fs", "set-header"] }
 tracing = "0.1"
 x11rb = { version = "0.13", features = ["damage", "xfixes", "xtest"] }
 png = "0.18"
+jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wayland-client = "0.31"
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }

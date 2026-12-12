@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, put};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -30,9 +30,11 @@ use crate::browser::{self, Browser};
 use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, Resolution, VNC_PORT};
 use crate::mcp::{self, InputGate};
+use crate::record::{self, Who};
 use crate::rfbclient;
 use crate::state::{AppState, ResetOutcome};
 use crate::upload;
+use crate::vncinput;
 use crate::wait;
 
 pub const STATE_WAIT: Duration = Duration::from_secs(30);
@@ -330,6 +332,12 @@ fn app_with(
         .route("/api/state", get(api_state))
         .route("/api/health", get(api_health))
         .route("/api/reset", get(api_reset))
+        .route("/api/actions", get(api_actions))
+        .route(
+            "/api/record",
+            get(api_record).merge(put(api_record_put).route_layer(middleware::from_fn(type_guard))),
+        )
+        .route("/api/actions/{file}", get(api_action_frame))
         .route("/resize", get(resize))
         .route("/websockify", get(websockify))
         .route("/api/clipboard", get(clipboard_ws))
@@ -731,6 +739,14 @@ async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response 
         Ok(s) => s,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
     };
+    let recorder = &ctx.state.recorder;
+    let inputs = record::agent_inputs(
+        &req.actions,
+        req.note.as_deref(),
+        recorder.text(),
+        record::now_ms(),
+    );
+    recorder.agent_input(inputs).await;
     match blocking(move || agent.run(&steps)).await {
         Ok(()) => {
             ctx.state.acted(&req.actions);
@@ -810,12 +826,22 @@ async fn api_type(State(ctx): State<Ctx>, headers: HeaderMap, body: axum::body::
         let typed = from_agent.then(|| Action::Type {
             text: req.text.clone(),
         });
+        let recorder = &ctx.state.recorder;
+        let who = if from_agent { Who::Agent } else { Who::Person };
+        let input = record::typed(who, &req.text, recorder.text(), record::now_ms());
+        if from_agent {
+            // Like `/api/input`: the before frame is taken first.
+            recorder.agent_input(vec![input.clone()]).await;
+        }
         let agent = ctx.state.agent.clone();
-        if let Err(e) = blocking(move || agent.type_text(syms, &req.text)).await {
+        let text = req.text.clone();
+        if let Err(e) = blocking(move || agent.type_text(syms, &text)).await {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
         if let Some(t) = typed {
             ctx.state.acted(&[t]);
+        } else {
+            recorder.person_input(vec![input]);
         }
     }
     Json(json!({ "code": 200 })).into_response()
@@ -826,6 +852,65 @@ async fn api_windows(State(ctx): State<Ctx>) -> Response {
     match blocking(move || agent.windows()).await {
         Ok(w) => Json(json!({ "code": 200, "data": w })).into_response(),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ActionsQuery {
+    #[serde(default)]
+    since: u64,
+}
+
+/// `GET /api/actions`: the action log.
+async fn api_actions(State(ctx): State<Ctx>, Query(q): Query<ActionsQuery>) -> Response {
+    let mut v = json!({ "code": 200 });
+    v["data"] = ctx.state.recorder.list(q.since);
+    ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
+}
+
+/// `GET /api/record`: the recording mode.
+async fn api_record(State(ctx): State<Ctx>) -> Response {
+    Json(json!({ "code": 200, "data": { "mode": ctx.state.recorder.mode() } })).into_response()
+}
+
+#[derive(Deserialize)]
+struct RecordRequest {
+    mode: record::Mode,
+}
+
+/// `PUT /api/record`: change the recording mode. Deliberately not an MCP
+/// tool, so an agent cannot turn off the record of its own actions.
+async fn api_record_put(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req: RecordRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
+    };
+    if ctx.state.recorder.set_mode(req.mode) {
+        ctx.state.notify();
+    }
+    api_record(State(ctx)).await
+}
+
+/// `GET /api/actions/<seq>.jpg`: a recorded frame.
+async fn api_action_frame(
+    State(ctx): State<Ctx>,
+    axum::extract::Path(file): axum::extract::Path<String>,
+) -> Response {
+    let jpg = file
+        .strip_suffix(".jpg")
+        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|seq| ctx.state.recorder.jpg(seq));
+    match jpg {
+        Some(j) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                // A sequence number never names another frame.
+                (header::CACHE_CONTROL, "private, max-age=86400, immutable"),
+            ],
+            j.to_vec(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -917,7 +1002,26 @@ async fn api_upload(
 
 /// `/api/browser/...`: Chromium's DevTools endpoint, for agents.
 async fn api_browser(State(ctx): State<Ctx>, Ended(end): Ended, req: Request) -> Response {
-    browser::proxy(&ctx.browser, &ctx.state.cfg, req, end).await
+    let recorder = ctx.state.recorder.clone();
+    let path = req.uri().path().to_string();
+    // Recorded once the WebSocket is open; the guard records the end.
+    let on_open: browser::OnOpen = Box::new(move || {
+        recorder.event(format!("Browser API client connected: {path}"));
+        Box::new(BrowserClient { recorder, path })
+    });
+    browser::proxy(&ctx.browser, &ctx.state.cfg, req, end, Some(on_open)).await
+}
+
+struct BrowserClient {
+    recorder: Arc<record::Recorder>,
+    path: String,
+}
+
+impl Drop for BrowserClient {
+    fn drop(&mut self) {
+        self.recorder
+            .event(format!("Browser API client disconnected: {}", self.path));
+    }
 }
 
 async fn websockify(State(ctx): State<Ctx>, Ended(end): Ended, ws: WebSocketUpgrade) -> Response {
@@ -995,6 +1099,22 @@ async fn bridge(mut ws: WebSocket, state: Arc<AppState>, vnc_port: u16) {
     if !rest.is_empty() && tcp.write_all(&rest).await.is_err() {
         return;
     }
+    let recorder = state.recorder.clone();
+    // Followed in every mode: `/api/record` can turn recording on later.
+    let mut follower = Some(vncinput::Follower::new());
+    let mut translator = vncinput::Translator::new(recorder.text());
+    let mut watch = |b: &[u8]| {
+        if let Some(f) = follower.as_mut().filter(|f| f.following()) {
+            let now = record::now_ms();
+            let inputs: Vec<_> = f
+                .feed(b)
+                .into_iter()
+                .filter_map(|e| translator.input(e, now))
+                .collect();
+            recorder.person_input(inputs);
+        }
+    };
+    watch(&rest);
     let (mut tcp_rd, mut tcp_wr) = tcp.into_split();
     let (mut ws_tx, mut ws_rx) = ws.split();
     let up = async {
@@ -1002,6 +1122,7 @@ async fn bridge(mut ws: WebSocket, state: Arc<AppState>, vnc_port: u16) {
             match msg {
                 Message::Binary(b) => {
                     state.note_vnc_input();
+                    watch(&b);
                     if tcp_wr.write_all(&b).await.is_err() {
                         break;
                     }
@@ -2147,8 +2268,12 @@ mod tests {
         fn screen_size(&self) -> anyhow::Result<(u32, u32)> {
             Ok((1920, 1080))
         }
-        fn screenshot(&self, max: Bounds) -> anyhow::Result<agent::Screenshot> {
-            agent::Screenshot::from_rgb(&vec![200; 1920 * 1080 * 3], 1920, 1080, max)
+        fn picture(&self) -> anyhow::Result<agent::Picture> {
+            Ok(agent::Picture {
+                width: 1920,
+                height: 1080,
+                rgb: vec![200; 1920 * 1080 * 3],
+            })
         }
         fn watch(&self) -> anyhow::Result<Box<dyn agent::Watch>> {
             // A still screen.
@@ -2328,6 +2453,220 @@ mod tests {
             StatusCode::BAD_REQUEST
         );
         assert_eq!(agent.steps.lock().unwrap().len(), 4);
+    }
+
+    /// Poll `/api/actions` until a settled frame is listed.
+    async fn settled_actions(svc: &axum::routing::RouterIntoService<Body>) -> serde_json::Value {
+        for _ in 0..100 {
+            let (_, _, body) = send(svc, "GET", "/api/actions", &[], "").await;
+            let v = as_json(&body);
+            let records = v["data"]["records"].as_array().unwrap();
+            if records.iter().any(|r| r["kind"] == "settled") {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no settled frame");
+    }
+
+    #[tokio::test]
+    async fn actions_are_recorded_around_input() {
+        let (svc, _, _d) = agent_setup(&[("RECORD_AFTER_MS", "0")]);
+        let input = r#"{"note":"open it","actions":[{"type":"click","x":5,"y":6},{"type":"type","text":"secret"}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], input).await.0,
+            StatusCode::OK
+        );
+        let v = settled_actions(&svc).await;
+        assert_eq!(v["data"]["mode"], "agent");
+        let records = v["data"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2, "{records:?}");
+        let (before, settled) = (&records[0], &records[1]);
+        assert_eq!(before["kind"], "before");
+        assert_eq!(before["inputs"], json!([]));
+        assert_eq!(
+            (before["width"].as_u64(), before["height"].as_u64()),
+            (Some(1280), Some(720))
+        );
+        assert_eq!(settled["kind"], "settled");
+        assert_eq!(settled["still"], false, "no quiet second yet");
+        let inputs = &settled["inputs"];
+        assert_eq!(inputs[0]["who"], "agent");
+        assert_eq!(inputs[0]["note"], "open it");
+        assert_eq!(inputs[0]["action"], "click");
+        assert_eq!(inputs[1]["chars"], 6);
+        assert!(!v.to_string().contains("secret"));
+
+        let seq = before["seq"].as_u64().unwrap();
+        let (status, h, jpg) = send(&svc, "GET", &format!("/api/actions/{seq}.jpg"), &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/jpeg");
+        assert_eq!(&jpg[..2], &[0xff, 0xd8]);
+        for bad in [
+            "/api/actions/999.jpg",
+            "/api/actions/x.jpg",
+            "/api/actions/1.png",
+        ] {
+            assert_eq!(
+                send(&svc, "GET", bad, &[], "").await.0,
+                StatusCode::NOT_FOUND,
+                "{bad}"
+            );
+        }
+        let last = settled["seq"].as_u64().unwrap();
+        let (_, _, body) = send(&svc, "GET", &format!("/api/actions?since={last}"), &[], "").await;
+        assert_eq!(as_json(&body)["data"]["records"], json!([]));
+        let (_, _, body) = send(&svc, "GET", &format!("/api/actions?since={seq}"), &[], "").await;
+        assert_eq!(as_json(&body)["data"]["records"][0]["seq"], last);
+    }
+
+    #[tokio::test]
+    async fn mcp_notes_are_recorded() {
+        let (svc, agent, _d) = agent_setup(&[("RECORD_AFTER_MS", "0"), ("RECORD_TEXT", "1")]);
+        let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"type","arguments":{"text":"hi","note":"greet"}}}"#;
+        let (_, _, body) = send(&svc, "POST", "/api/mcp", &[JSON], call).await;
+        assert_eq!(as_json(&body)["result"]["content"][0]["text"], "done");
+        assert_eq!(agent.steps.lock().unwrap().len(), 1);
+        let v = settled_actions(&svc).await;
+        let settled = &v["data"]["records"][1];
+        assert_eq!(settled["inputs"][0]["note"], "greet");
+        assert_eq!(settled["inputs"][0]["text"], "hi");
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let (_, _, body) = send(&svc, "POST", "/api/mcp", &[JSON], list).await;
+        for t in as_json(&body)["result"]["tools"].as_array().unwrap() {
+            assert_eq!(
+                t["inputSchema"]["properties"]["note"]["type"], "string",
+                "{}",
+                t["name"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_clipboard_set_is_recorded() {
+        let (svc, _, _d) = agent_setup(&[("RECORD_AFTER_MS", "0")]);
+        let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"clipboard_set","arguments":{"text":"hunter2","note":"paste the token"}}}"#;
+        let (_, _, body) = send(&svc, "POST", "/api/mcp", &[JSON], call).await;
+        assert_eq!(as_json(&body)["result"]["content"][0]["text"], "done");
+        let v = settled_actions(&svc).await;
+        let input = &v["data"]["records"][1]["inputs"][0];
+        assert_eq!(input["action"], "clipboard_set");
+        assert_eq!(input["chars"], 7);
+        assert_eq!(input["who"], "agent");
+        assert_eq!(input["note"], "paste the token");
+        assert!(!v.to_string().contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn record_switch() {
+        let (svc, _, _d) = agent_setup(&[("RECORD_AFTER_MS", "60000")]);
+        let get_mode = |svc| async move {
+            as_json(&send(svc, "GET", "/api/record", &[], "").await.2)["data"]["mode"].clone()
+        };
+        let state = |svc| async move {
+            as_json(&send(svc, "GET", "/api/state?id=-1", &[], "").await.2)["data"].clone()
+        };
+        let actions = |svc| async move {
+            as_json(&send(svc, "GET", "/api/actions", &[], "").await.2)["data"].clone()
+        };
+        assert_eq!(get_mode(&svc).await, "agent");
+        let s0 = state(&svc).await;
+        assert_eq!(s0["config"]["recordMode"], "agent");
+
+        let click = r#"{"actions":[{"type":"click","x":5,"y":6}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(actions(&svc).await["recording"], true);
+
+        // Refusals change nothing.
+        let off = r#"{"mode":"off"}"#;
+        let cross = ("sec-fetch-site", "cross-site");
+        assert_eq!(
+            send(&svc, "PUT", "/api/record", &[JSON, cross], off)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&svc, "PUT", "/api/record", &[], off).await.0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let bad = r#"{"mode":"sometimes"}"#;
+        assert_eq!(
+            send(&svc, "PUT", "/api/record", &[JSON], bad).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(get_mode(&svc).await, "agent");
+
+        // Off during a window closes it and keeps its inputs.
+        let (status, _, body) = send(&svc, "PUT", "/api/record", &[JSON], off).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&body)["data"]["mode"], "off");
+        let a = actions(&svc).await;
+        assert_eq!(
+            (a["mode"].clone(), a["recording"].clone()),
+            (json!("off"), json!(false))
+        );
+        let records = a["records"].as_array().unwrap().clone();
+        let last = records.last().unwrap();
+        assert_eq!(last["kind"], "settled");
+        assert_eq!(last["inputs"][0]["action"], "click");
+        let s1 = state(&svc).await;
+        assert!(s1["id"].as_i64() > s0["id"].as_i64(), "the state changed");
+        assert_eq!(s1["config"]["recordMode"], "off");
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            actions(&svc).await["records"].as_array().unwrap().len(),
+            records.len()
+        );
+
+        // And on again.
+        let all = r#"{"mode":"all"}"#;
+        assert_eq!(
+            send(&svc, "PUT", "/api/record", &[JSON], all).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::OK
+        );
+        let a = actions(&svc).await;
+        assert_eq!(a["recording"], true);
+        assert!(a["records"].as_array().unwrap().len() > records.len());
+
+        // No MCP tool switches recording.
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let tools = send(&svc, "POST", "/api/mcp", &[JSON], list).await.2;
+        assert!(!String::from_utf8_lossy(&tools).contains("record"));
+    }
+
+    #[tokio::test]
+    async fn actions_off_and_behind_the_password() {
+        let (svc, agent, _d) = agent_setup(&[("RECORD", "off")]);
+        let input = r#"{"actions":[{"type":"click","x":5,"y":6}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], input).await.0,
+            StatusCode::OK
+        );
+        assert!(!agent.steps.lock().unwrap().is_empty());
+        let (_, _, body) = send(&svc, "GET", "/api/actions", &[], "").await;
+        let v = as_json(&body);
+        assert_eq!(v["data"]["mode"], "off");
+        assert_eq!(v["data"]["records"], json!([]));
+
+        let (svc, _, _d) = agent_setup(&[("WEB_PASSWORD", "pw")]);
+        for p in ["/api/actions", "/api/actions/1.jpg", "/api/record"] {
+            assert_eq!(
+                send(&svc, "GET", p, &[], "").await.0,
+                StatusCode::UNAUTHORIZED,
+                "{p}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

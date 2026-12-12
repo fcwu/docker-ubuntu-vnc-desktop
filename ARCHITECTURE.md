@@ -44,7 +44,7 @@ vncd ──D-Bus──▶ Mutter RemoteDesktop + ScreenCast (virtual monitor)
        └─ text, window list ──▶ shell extension vncd@fcwu.github.io
 ```
 
-`vncd` serves plain HTTP only. HTTPS is the job of a reverse proxy in front of the container (Caddy, nginx, Traefik, Cloudflare Tunnel); the built-in TLS listener (`SSL_PORT`) was removed in v3, and a set `SSL_PORT` only logs a warning at startup. The web client builds its WebSocket URL from the page URL, so a page served over `https://` connects with `wss://` through the same proxy.
+`vncd` serves plain HTTP only. HTTPS is the job of a reverse proxy in front of the container (Caddy, nginx, Traefik, Cloudflare Tunnel). The web client builds its WebSocket URL from the page URL, so a page served over `https://` connects with `wss://` through the same proxy.
 
 ## Startup
 
@@ -88,7 +88,7 @@ Mutter drops keysyms that its keymap has no key for. For `api/type` and the agen
 
 ## WebRTC on Wayland
 
-`vncd` binds one UDP socket on `WEBRTC_PORT` and runs [str0m](https://github.com/algesten/str0m) as an ICE-lite, send-only endpoint. `/api/webrtc` takes the browser's SDP offer and answers with a single host candidate: `WEBRTC_HOST`, or the host of the request's `Host` header resolved to an address. Datagrams are routed to peers by their ICE credentials; anything else is dropped. The endpoint refuses cross-site requests and sits behind `HTTP_PASSWORD`.
+`vncd` binds one UDP socket on `WEBRTC_PORT` and runs [str0m](https://github.com/algesten/str0m) as an ICE-lite, send-only endpoint. `/api/webrtc` takes the browser's SDP offer and answers with a single host candidate: `WEBRTC_HOST`, or the host of the request's `Host` header resolved to an address. Datagrams are routed to peers by their ICE credentials; anything else is dropped. The endpoint refuses cross-site requests and sits behind `WEB_PASSWORD`.
 
 In the `gnome` flavor on Ubuntu 26.04 the frames come from the screen cast instead of wlr-screencopy; the rest is the same.
 

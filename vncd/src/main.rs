@@ -116,16 +116,7 @@ fn run() -> Result<()> {
         cfg.user,
         cfg.initial_resolution()
     );
-    if let Some(w) = cfg.removed_https_warning() {
-        warn!("{w}");
-    }
     if let Some(w) = cfg.ignored_xvnc_args_warning() {
-        warn!("{w}");
-    }
-    if let Some(w) = cfg.removed_x11vnc_warning() {
-        warn!("{w}");
-    }
-    if let Some(w) = cfg.ignored_http_password_warning() {
         warn!("{w}");
     }
     if let Some(w) = cfg.open_web_warning() {

@@ -6,7 +6,11 @@
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet 是一個 Docker image，提供 Ubuntu 或 Debian 桌面：人在瀏覽器裡操作，AI agent 同時透過 HTTP API 或 MCP 操作同一個桌面。桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
+DeskDuet 把 Ubuntu 或 Debian 桌面裝進 Docker 容器，直接在瀏覽器裡打開。你隨時都能進去看：Wayland 桌面有影像也有聲音，想接手就直接拿滑鼠。
+
+你的 AI agent 同時在同一個桌面上工作，透過 MCP 或 HTTP API 截圖、操作滑鼠鍵盤，也能用 DevTools protocol 操作瀏覽器。它點的每一下你都看得到。
+
+桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
 
 DeskDuet 到 6.x 為止叫 `docker-ubuntu-vnc-desktop`。那些 image 留在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，不再更新；請改用 `ghcr.io/fcwu/deskduet`。
 
@@ -240,6 +244,14 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 - 座標是螢幕像素。縮小的截圖會在 `X-Screen-Width`/`X-Screen-Height`（HTTP）或文字內容（MCP）附上實際大小。
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
 - Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。設 `AGENT_API=false` 可以關掉 agent API。
+
+### 看著 agent 操作、隨時暫停
+
+Agent 操作時，網頁會畫出它的游標，標著「Agent」，點擊的位置會有一圈漣漪，dock 會顯示「Agent working」和最後一個動作。輸入的文字只顯示字數，不顯示內容。
+
+按 dock 上的「Pause agent」可以暫停所有 agent，不必關掉它們的 session。暫停期間，`/api/input`、`/api/type` 和 MCP 的輸入工具都會回 `423 Locked` 和「Paused by the user」；MCP client 會收到模型讀得懂的工具錯誤。截圖和視窗清單照常運作，agent 可以看到你做了什麼。按「Resume」讓它繼續。想要一動手就暫停，可以在 dock 設定打開「Pause agent when I take over」：在桌面上移動滑鼠、點擊、捲動或打字，會暫停 30 秒內有動作的 agent。
+
+`GET /api/state` 會回報 `agentPaused`，最後一個動作放在 `agentAction`。Script 可以用 `POST /api/agent/pause` 送 `{"paused": true}` 來暫停。Browser API 不受暫停影響。
 
 ### Browser API
 

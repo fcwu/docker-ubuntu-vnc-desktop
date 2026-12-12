@@ -8,7 +8,16 @@ use std::sync::Arc;
 use base64::Engine;
 use serde_json::{Value, json};
 
+use crate::activity::PAUSED;
 use crate::agent::{self, Action, Agent, Bounds};
+
+/// Where agent input meets the person: the pause, and the record of what
+/// the agent did.
+pub trait InputGate: Send + Sync {
+    fn paused(&self) -> bool;
+    /// Note actions that ran.
+    fn acted(&self, actions: &[Action]);
+}
 
 /// Protocol versions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -106,7 +115,7 @@ fn tool_error(message: String) -> Value {
 
 /// Handle one JSON-RPC message. `None` means it was a notification or a
 /// response and gets no reply (HTTP 202).
-pub async fn handle(agent: Arc<dyn Agent>, body: &[u8]) -> Option<Value> {
+pub async fn handle(agent: Arc<dyn Agent>, gate: &dyn InputGate, body: &[u8]) -> Option<Value> {
     let msg: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => return Some(error(Value::Null, PARSE_ERROR, &e.to_string())),
@@ -147,7 +156,7 @@ pub async fn handle(agent: Arc<dyn Agent>, body: &[u8]) -> Option<Value> {
                 return Some(error(id, INVALID_PARAMS, "missing tool name"));
             };
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match call(agent, name, args).await {
+            match call(agent, gate, name, args).await {
                 Some(r) => result(id, r),
                 None => error(id, INVALID_PARAMS, &format!("unknown tool {name:?}")),
             }
@@ -167,7 +176,12 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Run a tool. `None` for an unknown tool.
-async fn call(agent: Arc<dyn Agent>, name: &str, args: Value) -> Option<Value> {
+async fn call(
+    agent: Arc<dyn Agent>,
+    gate: &dyn InputGate,
+    name: &str,
+    args: Value,
+) -> Option<Value> {
     match name {
         "screenshot" => {
             let bounds: Bounds = match serde_json::from_value(args) {
@@ -197,6 +211,11 @@ async fn call(agent: Arc<dyn Agent>, name: &str, args: Value) -> Option<Value> {
             Err(e) => tool_error(format!("{e:#}")),
         }),
         "click" | "move" | "drag" | "scroll" | "key" | "type" => {
+            if gate.paused() {
+                return Some(tool_error(format!(
+                    "{PAUSED}. Take a screenshot to see what they did, and try again after they resume."
+                )));
+            }
             let mut obj = match args {
                 Value::Object(o) => o,
                 Value::Null => Default::default(),
@@ -207,12 +226,16 @@ async fn call(agent: Arc<dyn Agent>, name: &str, args: Value) -> Option<Value> {
                 Ok(a) => a,
                 Err(e) => return Some(tool_error(format!("invalid arguments: {e}"))),
             };
+            let done = action.clone();
             let run = move || {
                 let steps = agent::plan(&[action], agent.screen_size()?)?;
                 agent.run(&steps)
             };
             Some(match blocking(run).await {
-                Ok(()) => json!({"content": [{"type": "text", "text": "done"}]}),
+                Ok(()) => {
+                    gate.acted(&[done]);
+                    json!({"content": [{"type": "text", "text": "done"}]})
+                }
                 Err(e) => tool_error(format!("{e:#}")),
             })
         }

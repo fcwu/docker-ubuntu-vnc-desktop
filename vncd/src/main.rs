@@ -1,6 +1,7 @@
 //! vncd: PID 1, process supervisor and web gateway of the
 //! DeskDuet image.
 
+mod activity;
 mod agent;
 mod auth;
 mod browser;

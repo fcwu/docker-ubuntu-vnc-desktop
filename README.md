@@ -6,7 +6,11 @@ English | [繁體中文](README.zh-TW.md)
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet is a Docker image with an Ubuntu or Debian desktop that a person uses in the browser while an AI agent drives it through an HTTP API or MCP. The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
+DeskDuet puts an Ubuntu or Debian desktop in a Docker container and opens it in your browser. Look in whenever you like: the Wayland desktops stream video and sound, and you can take the mouse at any moment.
+
+Your AI agent works on the same desktop at the same time, through MCP or an HTTP API: screenshots, mouse, keyboard, and the browser through the DevTools protocol. You see every click it makes.
+
+The desktop is Xfce, GNOME with the Ubuntu look, or labwc on Wayland.
 
 DeskDuet was called `docker-ubuntu-vnc-desktop` until 6.x. Those images stay at `ghcr.io/fcwu/docker-ubuntu-vnc-desktop` and get no updates; pull `ghcr.io/fcwu/deskduet` instead.
 
@@ -246,6 +250,14 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 - Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
 - Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
 - The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused. Set `AGENT_API=false` to turn the agent API off.
+
+### Watch and pause the agent
+
+While an agent acts, the page draws its pointer with an "Agent" label and a ripple where it clicks, and the dock shows "Agent working" with the last action. Typed text shows as a count of characters, never as the text.
+
+Click "Pause agent" in the dock to stop all agents without closing their sessions. While paused, `/api/input`, `/api/type` and the MCP input tools answer `423 Locked` with "Paused by the user"; MCP clients get it as a tool error the model can read. Screenshots and the window list keep working, so the agent can see what you did. Click "Resume" to let it go on. To pause as soon as you use the desktop yourself, turn on "Pause agent when I take over" in the dock settings: moving the mouse, clicking, scrolling or typing on the desktop then pauses an agent that acted in the last 30 seconds.
+
+`GET /api/state` reports `agentPaused` and the last action as `agentAction`. Scripts can pause with `POST /api/agent/pause` and `{"paused": true}`. The Browser API is not paused.
 
 ### Browser API
 

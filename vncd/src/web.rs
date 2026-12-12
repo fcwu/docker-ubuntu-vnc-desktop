@@ -23,12 +23,13 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{info, warn};
 
-use crate::agent::{self, Bounds, InputRequest};
+use crate::activity::PAUSED;
+use crate::agent::{self, Action, Bounds, InputRequest};
 use crate::auth::{self, Auth, Guess, SessionEnd};
 use crate::browser::{self, Browser};
 use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::{Config, Resolution, VNC_PORT};
-use crate::mcp;
+use crate::mcp::{self, InputGate};
 use crate::rfbclient;
 use crate::state::{AppState, ResetOutcome};
 use crate::upload;
@@ -317,6 +318,7 @@ fn app_with(
         .route_layer(middleware::from_fn_with_state(ctx.clone(), agent_guard));
     let type_route = Router::new()
         .route("/api/type", post(api_type))
+        .route("/api/agent/pause", post(api_agent_pause))
         .route_layer(middleware::from_fn(type_guard));
     let mut router = Router::new()
         .merge(agent_routes)
@@ -660,7 +662,35 @@ async fn api_screenshot(State(ctx): State<Ctx>, Query(bounds): Query<Bounds>) ->
     }
 }
 
+/// The answer to agent input while the person has paused the agents.
+fn paused() -> Response {
+    let status = StatusCode::LOCKED;
+    (
+        status,
+        Json(json!({ "code": status.as_u16(), "errorMessage": PAUSED })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct PauseRequest {
+    paused: bool,
+}
+
+/// Pause or resume every agent's input, from the dock.
+async fn api_agent_pause(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req: PauseRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
+    };
+    ctx.state.set_agent_paused(req.paused);
+    Json(json!({ "code": 200, "data": { "agentPaused": ctx.state.paused() } })).into_response()
+}
+
 async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    if ctx.state.paused() {
+        return paused();
+    }
     let req: InputRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
@@ -680,7 +710,10 @@ async fn api_input(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response 
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
     };
     match blocking(move || agent.run(&steps)).await {
-        Ok(()) => Json(json!({ "code": 200 })).into_response(),
+        Ok(()) => {
+            ctx.state.acted(&req.actions);
+            Json(json!({ "code": 200 })).into_response()
+        }
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }
@@ -722,8 +755,13 @@ struct TypeRequest {
 
 /// Type text from the web client's input method bridge. Served without
 /// `AGENT_API`: it can do no more than the VNC connection behind the same
-/// password.
-async fn api_type(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+/// password. A request without `X-Vncd-Client: page` comes from an agent:
+/// it is refused while paused and shows in the dock.
+async fn api_type(State(ctx): State<Ctx>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let from_agent = headers.get("x-vncd-client").is_none_or(|v| v != "page");
+    if from_agent && ctx.state.paused() {
+        return paused();
+    }
     let req: TypeRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.into()),
@@ -747,9 +785,15 @@ async fn api_type(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
             // with no order between them.
             ctx.state.vnc_quiet(VNC_QUIET).await;
         }
+        let typed = from_agent.then(|| Action::Type {
+            text: req.text.clone(),
+        });
         let agent = ctx.state.agent.clone();
         if let Err(e) = blocking(move || agent.type_text(syms, &req.text)).await {
             return api_error(StatusCode::INTERNAL_SERVER_ERROR, &e);
+        }
+        if let Some(t) = typed {
+            ctx.state.acted(&[t]);
         }
     }
     Json(json!({ "code": 200 })).into_response()
@@ -764,7 +808,7 @@ async fn api_windows(State(ctx): State<Ctx>) -> Response {
 }
 
 async fn api_mcp(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
-    match mcp::handle(ctx.state.agent.clone(), &body).await {
+    match mcp::handle(ctx.state.agent.clone(), ctx.state.as_ref(), &body).await {
         Some(reply) => Json(reply).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -2483,6 +2527,234 @@ mod tests {
             send(&svc, "GET", "/api/mcp", &[], "").await.0,
             StatusCode::METHOD_NOT_ALLOWED
         );
+    }
+
+    async fn state_data(svc: &axum::routing::RouterIntoService<Body>) -> serde_json::Value {
+        let (_, _, body) = send(svc, "GET", "/api/state?id=-1", &[], "").await;
+        as_json(&body)["data"].clone()
+    }
+
+    async fn mcp_call(
+        svc: &axum::routing::RouterIntoService<Body>,
+        name: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}});
+        let (_, _, b) = send(svc, "POST", "/api/mcp", &[JSON], &body.to_string()).await;
+        as_json(&b)["result"].clone()
+    }
+
+    #[tokio::test]
+    async fn agent_pause() {
+        let (svc, agent, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let steps = || agent.steps.lock().unwrap().len();
+        let s = state_data(&svc).await;
+        assert_eq!(s["agentPaused"], false);
+        assert!(s["agentAction"].is_null());
+
+        let click = r#"{"actions":[{"type":"click","x":512,"y":300}]}"#;
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::OK
+        );
+        let a = state_data(&svc).await["agentAction"].clone();
+        assert_eq!((a["x"].clone(), a["y"].clone()), (json!(512), json!(300)));
+        assert_eq!(a["click"], true);
+        assert_eq!(a["text"], "Clicked at 512, 300");
+        assert!(a["agoMs"].as_u64().unwrap() < 5000);
+        let seq = a["seq"].as_u64().unwrap();
+
+        // An agent's typed text is counted, never shown.
+        let (status, _, _) =
+            send(&svc, "POST", "/api/type", &[JSON], r#"{"text":"hunter2"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        let a = state_data(&svc).await["agentAction"].clone();
+        assert_eq!(a["text"], "Typed 7 characters");
+        assert_eq!(a["x"], 512, "the pointer stays where it was");
+        assert_eq!(a["click"], false);
+        assert!(a["seq"].as_u64().unwrap() > seq);
+
+        // The page's own typing is not an agent action.
+        let page = ("x-vncd-client", "page");
+        send(&svc, "POST", "/api/type", &[JSON, page], r#"{"text":"a"}"#).await;
+        assert_eq!(
+            state_data(&svc).await["agentAction"]["text"],
+            "Typed 7 characters"
+        );
+
+        let (status, _, b) = send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":true}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(as_json(&b)["data"]["agentPaused"], true);
+        assert_eq!(state_data(&svc).await["agentPaused"], true);
+
+        let before = steps();
+        let (status, _, b) = send(&svc, "POST", "/api/input", &[JSON], click).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        assert_eq!(as_json(&b)["code"], 423);
+        assert_eq!(as_json(&b)["errorMessage"], "Paused by the user");
+        let (status, _, _) = send(&svc, "POST", "/api/type", &[JSON], r#"{"text":"a"}"#).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        let r = mcp_call(&svc, "click", json!({"x": 1, "y": 2})).await;
+        assert_eq!(r["isError"], true);
+        assert!(
+            r["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Paused by the user")
+        );
+        assert_eq!(steps(), before, "nothing ran while paused");
+
+        // Looking and the person's own typing still work.
+        let (status, _, _) = send(&svc, "GET", "/api/screenshot", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = send(&svc, "GET", "/api/windows", &[], "").await;
+        assert_eq!(status, StatusCode::OK);
+        let r = mcp_call(&svc, "screenshot", json!({"max_width": 64})).await;
+        assert_eq!(r["content"][0]["type"], "image");
+        let r = mcp_call(&svc, "list_windows", json!({})).await;
+        assert_eq!(r["structuredContent"]["active"], 7);
+        let (status, _, _) =
+            send(&svc, "POST", "/api/type", &[JSON, page], r#"{"text":"a"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(steps(), before + 1);
+
+        send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":false}"#,
+        )
+        .await;
+        assert_eq!(state_data(&svc).await["agentPaused"], false);
+        assert_eq!(
+            send(&svc, "POST", "/api/input", &[JSON], click).await.0,
+            StatusCode::OK
+        );
+        let r = mcp_call(&svc, "key", json!({"keys": "ctrl+l"})).await;
+        assert_eq!(r["content"][0]["text"], "done");
+        assert_eq!(
+            state_data(&svc).await["agentAction"]["text"],
+            "Pressed ctrl+l"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_pause_api_guard() {
+        // Served with the agent API off: agents can still reach /api/type.
+        let (svc, _, _d) = agent_setup(&[
+            ("AGENT_API", "false"),
+            ("WEB_PASSWORD", "pw"),
+            ("RELATIVE_URL_ROOT", "approot"),
+        ]);
+        let enc = base64::engine::general_purpose::STANDARD.encode("root:pw");
+        let auth = format!("Basic {enc}");
+        let auth = ("authorization", auth.as_str());
+        let url = "/approot/api/agent/pause";
+        let on = r#"{"paused":true}"#;
+        assert_eq!(
+            send(&svc, "POST", url, &[JSON], on).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                url,
+                &[JSON, auth, ("sec-fetch-site", "cross-site")],
+                on
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                url,
+                &[auth, ("content-type", "text/plain")],
+                on
+            )
+            .await
+            .0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        for bad in ["{}", r#"{"paused":"yes"}"#, "nope"] {
+            assert_eq!(
+                send(&svc, "POST", url, &[JSON, auth], bad).await.0,
+                StatusCode::BAD_REQUEST,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            send(&svc, "POST", url, &[JSON, auth], on).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &svc,
+                "POST",
+                "/approot/api/type",
+                &[JSON, auth],
+                r#"{"text":"a"}"#
+            )
+            .await
+            .0,
+            StatusCode::LOCKED
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_action_ends_long_poll() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let id = state_data(&svc).await["id"].as_i64().unwrap();
+        let poll = {
+            let svc = svc.clone();
+            tokio::spawn(async move {
+                let uri = format!("/api/state?id={id}");
+                as_json(&send(&svc, "GET", &uri, &[], "").await.2)["data"].clone()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let click = r#"{"actions":[{"type":"move","x":3,"y":4}]}"#;
+        send(&svc, "POST", "/api/input", &[JSON], click).await;
+        let s = tokio::time::timeout(Duration::from_secs(5), poll)
+            .await
+            .expect("the long poll ended")
+            .unwrap();
+        assert_eq!(s["agentAction"]["text"], "Moved to 3, 4");
+
+        let id = s["id"].as_i64().unwrap();
+        let poll = {
+            let svc = svc.clone();
+            tokio::spawn(async move {
+                let uri = format!("/api/state?id={id}");
+                as_json(&send(&svc, "GET", &uri, &[], "").await.2)["data"].clone()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        send(
+            &svc,
+            "POST",
+            "/api/agent/pause",
+            &[JSON],
+            r#"{"paused":true}"#,
+        )
+        .await;
+        let s = tokio::time::timeout(Duration::from_secs(5), poll)
+            .await
+            .expect("the long poll ended")
+            .unwrap();
+        assert_eq!(s["agentPaused"], true);
     }
 
     async fn post_upload(

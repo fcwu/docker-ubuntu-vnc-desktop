@@ -105,6 +105,110 @@ impl Browser {
     }
 }
 
+/// Time Chromium gets to write its profile and quit when the container stops.
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ask the Chromium on `port` to quit with the DevTools `Browser.close`
+/// command and wait until it is gone. A Chromium still running when `vncd`
+/// exits is killed with SIGKILL and loses the cookies it has not written
+/// yet; `Browser.close` makes it write them first. Returns whether a
+/// Chromium answered and quit in time.
+pub async fn close(port: u16, timeout: Duration) -> bool {
+    match tokio::time::timeout(timeout, close_and_wait(port)).await {
+        Ok(Ok(closed)) => closed,
+        Ok(Err(e)) => {
+            warn!("cannot close Chromium: {e}");
+            false
+        }
+        Err(_) => {
+            warn!("Chromium did not quit within {timeout:?}");
+            false
+        }
+    }
+}
+
+async fn close_and_wait(port: u16) -> std::io::Result<bool> {
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return Ok(false);
+    };
+    s.write_all(&request_head("GET", "/json/version", port, &[]))
+        .await?;
+    // Chromium keeps the connection open, so read only what it announced.
+    let head = read_head(&mut s).await?;
+    let len: usize = head
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| bad("no Content-Length"))?;
+    let mut body = head.rest;
+    while body.len() < len {
+        let mut chunk = [0u8; 4096];
+        let n = s.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(bad("connection closed before the body"));
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(len);
+    let v: Value = serde_json::from_slice(&body).map_err(|_| bad("bad /json/version"))?;
+    let path = v["webSocketDebuggerUrl"]
+        .as_str()
+        .and_then(|u| u.strip_prefix("ws://"))
+        .and_then(|r| r.find('/').map(|i| r[i..].to_string()))
+        .ok_or_else(|| bad("no webSocketDebuggerUrl"))?;
+
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await?;
+    let upgrade = [
+        ("Upgrade", "websocket"),
+        ("Connection", "Upgrade"),
+        ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ("Sec-WebSocket-Version", "13"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    s.write_all(&request_head("GET", &path, port, &upgrade))
+        .await?;
+    if read_head(&mut s).await?.status != StatusCode::SWITCHING_PROTOCOLS {
+        return Err(bad("DevTools refused the WebSocket"));
+    }
+    s.write_all(&client_text_frame(br#"{"id":1,"method":"Browser.close"}"#))
+        .await?;
+    // The DevTools port closes early in Chromium's shutdown; the profile is
+    // written after that, so wait for the process too.
+    while TcpStream::connect(("127.0.0.1", port)).await.is_ok() || chromium_running() {
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(true)
+}
+
+/// One masked text frame, as a WebSocket client sends it. `payload` is
+/// shorter than 126 bytes.
+fn client_text_frame(payload: &[u8]) -> Vec<u8> {
+    assert!(payload.len() < 126);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0x5a5a_5a5a);
+    let mask = nanos.to_le_bytes();
+    let mut f = vec![0x81, 0x80 | payload.len() as u8];
+    f.extend_from_slice(&mask);
+    f.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    f
+}
+
+/// Whether a Chromium browser process (not one of its helpers) runs.
+fn chromium_running() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    dir.flatten().any(|e| {
+        std::fs::read(e.path().join("cmdline")).is_ok_and(|c| {
+            let mut args = c.split(|b| *b == 0);
+            args.next().is_some_and(|a| a.ends_with(b"/chromium"))
+                && !args.any(|a| a.starts_with(b"--type="))
+        })
+    })
+}
+
 /// Where clients reach the DevTools WebSockets: the host they asked, under
 /// the URL root, with `wss` behind a TLS proxy. Without a trailing slash.
 fn public_base(headers: &HeaderMap, root: Option<&str>) -> (&'static str, String) {
@@ -443,5 +547,83 @@ mod tests {
         let err = b.reach().await.unwrap_err();
         assert!(err.contains("DevTools port"), "{err}");
         assert!(t.elapsed() >= Duration::from_millis(600));
+    }
+
+    #[test]
+    fn client_frames_are_masked() {
+        let f = client_text_frame(b"hi");
+        assert_eq!(f[0], 0x81);
+        assert_eq!(f[1], 0x80 | 2);
+        let mask = &f[2..6];
+        assert_eq!([f[6] ^ mask[0], f[7] ^ mask[1]], *b"hi");
+    }
+
+    /// A DevTools endpoint that quits on `Browser.close`, or never when
+    /// `quit` is false. Returns its port and the commands it got.
+    async fn fake_chromium(quit: bool) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        let got: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let done = Arc::new(tokio::sync::Notify::new());
+        let (record, signal) = (got.clone(), done.clone());
+        let app = axum::Router::new()
+            .route(
+                "/json/version",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({
+                        "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/b1")
+                    }))
+                }),
+            )
+            .route(
+                "/devtools/browser/b1",
+                axum::routing::get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut ws| async move {
+                        if let Some(Ok(Message::Text(t))) = ws.recv().await {
+                            record.lock().unwrap().push(t.to_string());
+                            if quit {
+                                signal.notify_one();
+                            }
+                        }
+                    })
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(l, app)
+                .with_graceful_shutdown(async move { done.notified().await })
+                .await
+                .unwrap()
+        });
+        (port, got)
+    }
+
+    #[tokio::test]
+    async fn close_sends_browser_close_and_waits() {
+        let (port, got) = fake_chromium(true).await;
+        assert!(close(port, Duration::from_secs(5)).await);
+        let got = got.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        let v: Value = serde_json::from_str(&got[0]).unwrap();
+        assert_eq!(v["method"], "Browser.close");
+        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn close_without_chromium_returns_at_once() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let t = tokio::time::Instant::now();
+        assert!(!close(port, Duration::from_secs(5)).await);
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn close_gives_up_after_the_timeout() {
+        let (port, _) = fake_chromium(false).await;
+        let t = tokio::time::Instant::now();
+        assert!(!close(port, Duration::from_millis(600)).await);
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 }

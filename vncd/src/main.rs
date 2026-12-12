@@ -243,6 +243,9 @@ async fn serve(cfg: Config, password_file: Option<std::path::PathBuf>) -> Result
 
     wait_for_shutdown().await;
     info!("shutting down");
+    if cfg.agent_api && browser::close(browser::CDP_PORT, browser::CLOSE_TIMEOUT).await {
+        info!("Chromium closed");
+    }
     tokio::time::timeout(Duration::from_secs(20), sup.stop_all())
         .await
         .ok();

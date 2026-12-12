@@ -40,3 +40,14 @@ The MCP endpoint SHALL offer `clipboard_get`, which returns the desktop clipboar
 #### Scenario: Copied on the desktop
 - **WHEN** a desktop program copies `hello` and an MCP client calls `clipboard_get`
 - **THEN** the result is `hello`
+
+### Requirement: Pause covers the desktop-changing MCP tools
+While the user has paused the agent, `exec`, `write_file` and `clipboard_set` SHALL do nothing and answer the same tool error as the MCP input tools, starting with "Paused by the user". `read_file` and `clipboard_get` SHALL keep working, like screenshots and the window list.
+
+#### Scenario: Paused
+- **WHEN** the agent is paused and an MCP client calls `exec`, `write_file` or `clipboard_set`
+- **THEN** the result has `isError: true`, its text starts with "Paused by the user", and the command does not run, the file is not written and the clipboard keeps its text
+
+#### Scenario: Reading while paused
+- **WHEN** the agent is paused and an MCP client calls `read_file` or `clipboard_get`
+- **THEN** the result is the same as when not paused

@@ -17,7 +17,12 @@
 - [x] 3.3 `mcp.rs`: `clipboard_get` and `clipboard_set` tools
 - [x] 3.4 `cargo fmt`, `clippy -D warnings`, `cargo test`
 
-## 4. Docs and check
+## 4. Pause
 
-- [x] 4.1 README.md and README.zh-TW.md: the new MCP tools
-- [x] 4.2 Image check on xfce4 and labwc through `/api/mcp`: `exec id`, a display command, file round trip with owner, clipboard set then read on the desktop
+- [x] 4.1 Test: while paused `exec`, `write_file` and `clipboard_set` answer "Paused by the user" and do nothing; `read_file` and `clipboard_get` work
+- [x] 4.2 `mcp.rs`: one pause check for the input tools and the desktop-changing tools
+
+## 5. Docs and check
+
+- [x] 5.1 README.md and README.zh-TW.md: the new MCP tools
+- [x] 5.2 Image check on xfce4 and labwc through `/api/mcp`: `exec id`, a display command, file round trip with owner, clipboard set then read on the desktop

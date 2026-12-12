@@ -2741,6 +2741,52 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agent_pause_covers_exec_files_and_clipboard() {
+        crate::procs::become_subreaper();
+        crate::procs::start_reaper().unwrap();
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let out = tempfile::tempdir().unwrap();
+        let marker = out.path().join("ran");
+        let touch = json!({"command": format!("touch {}", marker.display())});
+        let pause = |on: bool| {
+            let svc = svc.clone();
+            async move {
+                let body = format!(r#"{{"paused":{on}}}"#);
+                send(&svc, "POST", "/api/agent/pause", &[JSON], &body)
+                    .await
+                    .0
+            }
+        };
+        let text = |r: &serde_json::Value| r["content"][0]["text"].as_str().unwrap().to_string();
+
+        mcp_call(&svc, "clipboard_set", json!({"text": "before"})).await;
+        assert_eq!(pause(true).await, StatusCode::OK);
+        for (name, args) in [
+            ("exec", touch.clone()),
+            (
+                "write_file",
+                json!({"path": "vncd-paused-test", "content": "x"}),
+            ),
+            ("clipboard_set", json!({"text": "while paused"})),
+        ] {
+            let r = mcp_call(&svc, name, args).await;
+            assert_eq!(r["isError"], true, "{name}");
+            assert!(text(&r).starts_with("Paused by the user"), "{name}");
+        }
+        assert!(!marker.exists(), "exec ran while paused");
+        // Reads keep working.
+        let r = mcp_call(&svc, "clipboard_get", json!({})).await;
+        assert_eq!(text(&r), "before");
+        let r = mcp_call(&svc, "read_file", json!({"path": "/etc/hostname"})).await;
+        assert!(!text(&r).starts_with("Paused"));
+
+        assert_eq!(pause(false).await, StatusCode::OK);
+        let r = mcp_call(&svc, "exec", touch).await;
+        assert_eq!(r["structuredContent"]["exit_code"], 0, "{r}");
+        assert!(marker.exists());
+    }
+
     #[tokio::test]
     async fn agent_pause_api_guard() {
         // Served with the agent API off: agents can still reach /api/type.

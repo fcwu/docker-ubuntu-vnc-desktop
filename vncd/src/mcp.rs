@@ -412,7 +412,15 @@ async fn call(state: Arc<AppState>, name: &str, args: Value) -> Option<Value> {
     if gate.paused()
         && matches!(
             name,
-            "click" | "move" | "drag" | "scroll" | "key" | "type" | "exec" | "write_file" | "clipboard_set"
+            "click"
+                | "move"
+                | "drag"
+                | "scroll"
+                | "key"
+                | "type"
+                | "exec"
+                | "write_file"
+                | "clipboard_set"
         )
     {
         return Some(paused_error());

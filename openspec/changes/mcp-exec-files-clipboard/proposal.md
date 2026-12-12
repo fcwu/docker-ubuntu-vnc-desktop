@@ -7,7 +7,7 @@ An agent that only has the MCP server has to open a terminal, type a command key
 - New MCP tool `exec {"command", "timeout_ms"}`: runs `sh -c` as the desktop user in their home with the desktop's environment (the display, `XDG_RUNTIME_DIR`, the session bus), returns the exit code, stdout and stderr each capped at 64 KiB with a flag when cut, and kills the process group on timeout.
 - New MCP tools `read_file` and `write_file`: a file in the desktop user's home, as text or base64, at most 8 MiB. Paths outside the home, also through symlinks, are refused. File access runs with the desktop user's file system identity, so written files belong to that user and nothing the user cannot reach is read or written.
 - New MCP tools `clipboard_get` and `clipboard_set`: the desktop clipboard as text, through the clipboard bridge the web client already uses, on X11 and Wayland.
-- The tools live behind the agent API and the web password like the other MCP tools. HTTP endpoints are out of scope.
+- The tools live behind the agent API and the web password like the other MCP tools. While the user has paused the agent, `exec`, `write_file` and `clipboard_set` answer "Paused by the user" like the input tools; `read_file` and `clipboard_get` keep working. HTTP endpoints are out of scope.
 - README: the new tools next to the other MCP tools.
 
 ## Capabilities

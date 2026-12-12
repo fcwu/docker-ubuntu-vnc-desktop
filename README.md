@@ -21,6 +21,7 @@ The container runs one Rust program, `vncd`, as its entrypoint. It starts the VN
 - [Environment variables](#environment-variables)
 - [Wayland desktops: video and sound](#wayland-desktops-video-and-sound)
 - [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
+- [Embedding in a web page](#embedding-in-a-web-page)
 - [Extra programs](#extra-programs)
 - [Agent API and MCP](#agent-api-and-mcp)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
@@ -190,6 +191,21 @@ docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/deskduet
 ```
 
 The desktop is then at `http://127.0.0.1:6080/desk/` as well as at the root.
+
+## Embedding in a web page
+
+The desktop can sit in an `<iframe>` of another page. Inside an iframe the page shows only the desktop, with no toolbar; add `?dock=1` to the URL to show it anyway, or `?dock=0` to hide it in a browser tab too.
+
+```html
+<iframe src="http://127.0.0.1:6080/" allow="clipboard-read; clipboard-write; fullscreen"
+        style="width: 1280px; height: 800px; border: 0"></iframe>
+<iframe src="http://127.0.0.1:6080/?dock=1" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+```
+
+- Click the desktop once to type into it.
+- With `allow="clipboard-read; clipboard-write"`, the clipboard follows the desktop whenever the iframe has focus, if the browser allows it. Otherwise use the toolbar's clipboard with `?dock=1`.
+- To log out, the host page posts a message to the iframe: `iframe.contentWindow.postMessage({ deskduet: 'logout' }, '*')`.
+- The login cookie of `WEB_PASSWORD` is sent only on the same site, so with a password the host page must be on the same site as the desktop, for example behind the same reverse proxy.
 
 ## Extra programs
 

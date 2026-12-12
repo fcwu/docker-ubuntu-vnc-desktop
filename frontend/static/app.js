@@ -4,7 +4,8 @@
 // to the browser window unless RESOLUTION is fixed, loads the noVNC iframe
 // again when it failed to load, resizes again when the browser window changes size (unless
 // the "Resize desktop with window" setting is off) or the noVNC "Fit
-// desktop to window" button asks.
+// desktop to window" button asks. Inside an <iframe> of another page the
+// dock is hidden unless ?dock=1; ?dock=0 hides it in a top-level page too.
 (function () {
   'use strict';
 
@@ -37,6 +38,10 @@
   // Shared with vncd-hook.js, which has the same origin: "0" turns
   // automatic resize off; any other value or none leaves it on.
   const AUTO_RESIZE_KEY = 'vncd.autoResize';
+
+  const embedded = window.parent !== window;
+  const dockParam = new URLSearchParams(location.search).get('dock');
+  const dockShown = dockParam === '1' || (dockParam !== '0' && !embedded);
 
   function showError(text) {
     message.textContent = text;
@@ -117,7 +122,7 @@
     resizing = true;
     const { w, h } = frameSize();
     lastAsked = { w: w, h: h, at: Date.now() };
-    if (!quiet) showError('Resizing the desktop to ' + w + 'x' + h + '...');
+    if (!quiet && dockShown) showError('Resizing the desktop to ' + w + 'x' + h + '...');
     try {
       const reset = await getJSON('api/reset', { w: w, h: h });
       if (reset.code !== 200) {
@@ -162,6 +167,8 @@
         // vncd-hook.js reconnects with growing waits instead.
         reconnect: '0',
         logging: 'warn',
+        // Read by vncd-dock.js.
+        dock: dockShown ? '1' : '0',
       });
       vncFrame.src = 'static/novnc/vnc.html?' + params.toString();
     }
@@ -193,7 +200,7 @@
       // /resize resets the counter. The resize is live, so a connected
       // noVNC follows it without a reload.
       if (!body.data.config.fixedResolution && body.data.config.sizeChangedCount === 0) {
-        showError('Resizing the desktop to ' + w + 'x' + h + '...');
+        if (dockShown) showError('Resizing the desktop to ' + w + 'x' + h + '...');
         lastAsked = { w: w, h: h, at: Date.now() };
         const reset = await getJSON('api/reset', { w: w, h: h });
         if (reset.code !== 200) {
@@ -210,6 +217,21 @@
     }
   }
 
+  // The page around an embedded client logs out with
+  // postMessage({ deskduet: 'logout' }). Any origin may ask: without the
+  // dock the host page has no other way, and logging out gives it nothing.
+  async function logout() {
+    try {
+      const url = new URL('api/logout', location.href);
+      url.username = '';
+      url.password = '';
+      await fetch(url.toString(), { method: 'POST', credentials: 'same-origin' });
+    } catch (e) {
+      // the reload shows whatever state the server is in
+    }
+    location.reload();
+  }
+
   window.addEventListener('message', (event) => {
     let data;
     try {
@@ -218,6 +240,10 @@
       return;
     }
     if (!data) return;
+    if (data.deskduet === 'logout' && embedded && event.source === window.parent) {
+      logout();
+      return;
+    }
     if (data.from === 'novnc' && data.state) {
       vncState = data.state;
       tellFrame();
@@ -242,6 +268,7 @@
   window.vncdClient = {
     get vncState() { return vncState; },
     get stateID() { return stateID; },
+    get dockShown() { return dockShown; },
   };
 
   // The hook in the frame reconnects by itself. Load the frame again only

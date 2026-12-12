@@ -17,6 +17,7 @@ DeskDuet 到 6.x 為止叫 `docker-ubuntu-vnc-desktop`。那些 image 留在 `gh
 - [環境變數](#環境變數)
 - [Wayland 桌面的影音](#wayland-桌面的影音)
 - [放在 reverse proxy 後面](#放在-reverse-proxy-後面)
+- [嵌入網頁](#嵌入網頁)
 - [額外程式](#額外程式)
 - [Agent API 與 MCP](#agent-api-與-mcp)
 - [疑難排解](#疑難排解)
@@ -184,6 +185,21 @@ docker run -p 6080:80 -e RELATIVE_URL_ROOT=desk ghcr.io/fcwu/deskduet
 ```
 
 之後 `http://127.0.0.1:6080/desk/` 和根路徑都能開桌面。
+
+## 嵌入網頁
+
+桌面可以放進其他網頁的 `<iframe>`。在 iframe 裡頁面只顯示桌面，沒有工具列；網址加上 `?dock=1` 仍會顯示工具列，加上 `?dock=0` 則在一般分頁也隱藏。
+
+```html
+<iframe src="http://127.0.0.1:6080/" allow="clipboard-read; clipboard-write; fullscreen"
+        style="width: 1280px; height: 800px; border: 0"></iframe>
+<iframe src="http://127.0.0.1:6080/?dock=1" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+```
+
+- 先點一下桌面，才能打字進去。
+- 加上 `allow="clipboard-read; clipboard-write"` 後，只要 iframe 有焦點、瀏覽器允許，剪貼簿就會和桌面同步；否則用 `?dock=1` 顯示工具列，從工具列的剪貼簿操作。
+- 要登出時，外層頁面對 iframe 送訊息：`iframe.contentWindow.postMessage({ deskduet: 'logout' }, '*')`。
+- `WEB_PASSWORD` 的登入 cookie 只在同一個 site 內送出，所以設了密碼時，外層頁面必須和桌面在同一個 site，例如放在同一個 reverse proxy 後面。
 
 ## 額外程式
 

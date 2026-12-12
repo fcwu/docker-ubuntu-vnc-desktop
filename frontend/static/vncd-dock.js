@@ -5,6 +5,10 @@
 // the handle, or a tap on it, brings it back, and the pin keeps it shown. Each control
 // clicks noVNC's own button (or the ones vncd-hook.js adds) or changes
 // noVNC's own settings input, so noVNC keeps its behavior and storage.
+//
+// dock=0 in this page's URL, which the client page sets inside an <iframe>
+// of another page, hides the dock, its handle and the sound notice; noVNC's
+// control bar stays hidden all the same.
 import UI from './novnc/app/ui.js';
 import _ from './novnc/app/localization.js';
 
@@ -13,9 +17,11 @@ const HIDE_AFTER_MS = 2000;
 const HOVER_PAD = 12;
 const NOTICE_MS = 15000;
 const PIN_KEY = 'vncd.dockPinned';
+const DOCK_OFF = new URLSearchParams(location.search).get('dock') === '0';
 
 const css = `
 #noVNC_control_bar_anchor { display: none !important; }
+#vncd_dock_wrap.vncd_dock_off, #vncd_dock_notice.vncd_dock_off { display: none !important; }
 #vncd_dock_wrap { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 100;
   display: flex; flex-direction: column; align-items: center; pointer-events: none;
   font: 13px/1.35 Ubuntu, "Noto Sans", system-ui, sans-serif; color: #e8e8ea; }
@@ -181,6 +187,13 @@ notice.setAttribute('role', 'status');
 notice.innerHTML = `${svg('mute')}<span>${esc(_('Sound is off'))}</span>` +
   `<button data-action="sound">${esc(_('Turn sound on'))}</button>`;
 document.body.appendChild(notice);
+wrap.classList.toggle('vncd_dock_off', DOCK_OFF);
+notice.classList.toggle('vncd_dock_off', DOCK_OFF);
+
+// Exposed for automated checks.
+window.vncdDock = {
+  get shown() { return !DOCK_OFF; },
+};
 
 const dock = $('vncd_dock');
 const handle = $('vncd_dock_handle');

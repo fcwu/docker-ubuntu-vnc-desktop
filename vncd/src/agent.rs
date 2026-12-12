@@ -4,10 +4,12 @@
 //! display. [`crate::xagent`] performs the plans on `:1`,
 //! [`crate::wlagent`] on labwc.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::settle::Thumb;
 
 pub const MAX_ACTIONS: usize = 100;
 pub const MAX_TEXT_CHARS: usize = 10_000;
@@ -22,6 +24,10 @@ pub trait Agent: Send + Sync + 'static {
     fn screenshot(&self, max: Bounds) -> Result<Screenshot>;
     fn run(&self, steps: &[Step]) -> Result<()>;
     fn windows(&self) -> Result<WindowList>;
+
+    /// Pictures of the screen as it changes, for `wait`. The watch has
+    /// its own connection and holds no lock that input needs.
+    fn watch(&self) -> Result<Box<dyn Watch>>;
 
     /// Type text the user composed with an input method (`/api/type`).
     fn type_text(&self, syms: Vec<u32>, _text: &str) -> Result<()> {
@@ -41,6 +47,40 @@ pub struct Screenshot {
     pub width: u32,
     pub height: u32,
     pub png: Vec<u8>,
+    /// The whole screen, for comparing with later pictures.
+    pub thumb: Thumb,
+}
+
+impl Screenshot {
+    /// PNG of a `w`x`h` RGB screen, scaled down to fit `max`.
+    pub fn from_rgb(rgb: &[u8], w: u32, h: u32, max: Bounds) -> Result<Self> {
+        let thumb = Thumb::from_rgb(rgb, w, h);
+        let (nw, nh) = fit(w, h, max);
+        let scaled = scale_rgb(rgb, w, h, nw, nh);
+        Ok(Self {
+            screen_width: w,
+            screen_height: h,
+            width: nw,
+            height: nh,
+            png: encode_png(&scaled, nw, nh)?,
+            thumb,
+        })
+    }
+}
+
+/// The whole screen as packed RGB.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// The screen as it changes. `next` returns the current picture on the
+/// first call; afterwards a picture once the display reported a change,
+/// or `None` at `deadline`. A picture is a hint that something may have
+/// changed, not that it did: [`crate::settle`] decides.
+pub trait Watch: Send {
+    fn next(&mut self, deadline: Instant) -> Result<Option<Picture>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

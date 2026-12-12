@@ -4,11 +4,15 @@
 //! Every call opens its own connection, so a restarted X server (after
 //! `/api/reset`) needs no recovery, and calls run one at a time.
 
+use std::os::fd::AsFd;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::Event;
+use x11rb::protocol::damage::{self, ConnectionExt as _, ReportLevel};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, ImageFormat,
     ImageOrder, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, Keycode, Keysym, MOTION_NOTIFY_EVENT, Window,
@@ -17,7 +21,9 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-use crate::agent::{self, Agent, Bounds, PixelFormat, Screenshot, Step, WindowList};
+use crate::agent::{
+    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, WindowList,
+};
 use crate::config::DISPLAY;
 
 /// Time for clients to apply a `MappingNotify` before a borrowed keycode is
@@ -25,6 +31,8 @@ use crate::config::DISPLAY;
 const REMAP_DELAY: Duration = Duration::from_millis(20);
 const RESTORE_DELAY: Duration = Duration::from_millis(100);
 const SHIFT: Keysym = 0xffe1;
+/// How often a watch reads the screen when the X server has no DAMAGE.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct XAgent {
@@ -72,9 +80,101 @@ impl Agent for XAgent {
     fn windows(&self) -> Result<WindowList> {
         self.with_conn(windows)
     }
+
+    fn watch(&self) -> Result<Box<dyn Watch>> {
+        Ok(Box::new(XWatch::connect()?))
+    }
 }
 
 fn screenshot(conn: &RustConnection, screen: usize, max: Bounds) -> Result<Screenshot> {
+    let p = picture(conn, screen)?;
+    Screenshot::from_rgb(&p.rgb, p.width, p.height, max)
+}
+
+/// The screen as it changes, from DAMAGE reports on the root window, on
+/// its own connection so input is not held up.
+struct XWatch {
+    conn: RustConnection,
+    screen: usize,
+    /// `None` without DAMAGE: read the screen every [`POLL_INTERVAL`].
+    damage: Option<damage::Damage>,
+    first: bool,
+}
+
+impl XWatch {
+    fn connect() -> Result<Self> {
+        let (conn, screen) = RustConnection::connect(Some(DISPLAY))
+            .with_context(|| format!("cannot open {DISPLAY}"))?;
+        let damage = if conn
+            .extension_information(damage::X11_EXTENSION_NAME)?
+            .is_some()
+        {
+            conn.damage_query_version(1, 1)?.reply()?;
+            let d = conn.generate_id()?;
+            let root = conn.setup().roots[screen].root;
+            conn.damage_create(d, root, ReportLevel::NON_EMPTY)?
+                .check()?;
+            Some(d)
+        } else {
+            tracing::debug!("the X server has no DAMAGE, polling the screen");
+            None
+        };
+        Ok(Self {
+            conn,
+            screen,
+            damage,
+            first: true,
+        })
+    }
+
+    /// Wait for a damage report until `deadline`.
+    fn damaged(&self, deadline: Instant) -> Result<bool> {
+        loop {
+            while let Some(ev) = self.conn.poll_for_event()? {
+                if let Event::DamageNotify(_) = ev {
+                    return Ok(true);
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            let ms = u16::try_from(left.as_millis().max(1)).unwrap_or(u16::MAX);
+            let mut fds = [PollFd::new(self.conn.stream().as_fd(), PollFlags::POLLIN)];
+            poll(&mut fds, PollTimeout::from(ms))?;
+        }
+    }
+}
+
+impl Watch for XWatch {
+    fn next(&mut self, deadline: Instant) -> Result<Option<Picture>> {
+        if !std::mem::take(&mut self.first) {
+            match self.damage {
+                Some(d) => {
+                    if !self.damaged(deadline)? {
+                        return Ok(None);
+                    }
+                    // Take the reports so far, so the next one means new
+                    // drawing.
+                    self.conn.damage_subtract(d, NONE, NONE)?;
+                    while self.conn.poll_for_event()?.is_some() {}
+                }
+                None => {
+                    let next = Instant::now() + POLL_INTERVAL;
+                    if next > deadline {
+                        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                        return Ok(None);
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
+                }
+            }
+        }
+        picture(&self.conn, self.screen).map(Some)
+    }
+}
+
+/// The whole screen as RGB.
+fn picture(conn: &RustConnection, screen: usize) -> Result<Picture> {
     let setup = conn.setup();
     let s = &setup.roots[screen];
     let g = conn.get_geometry(s.root)?.reply()?;
@@ -104,14 +204,10 @@ fn screenshot(conn: &RustConnection, screen: usize, max: Bounds) -> Result<Scree
     };
     let stride = img.data.len() / usize::from(g.height.max(1));
     let rgb = agent::to_rgb(&img.data, w, h, stride, format)?;
-    let (nw, nh) = agent::fit(w, h, max);
-    let rgb = agent::scale_rgb(&rgb, w, h, nw, nh);
-    Ok(Screenshot {
-        screen_width: w,
-        screen_height: h,
-        width: nw,
-        height: nh,
-        png: agent::encode_png(&rgb, nw, nh)?,
+    Ok(Picture {
+        width: w,
+        height: h,
+        rgb,
     })
 }
 

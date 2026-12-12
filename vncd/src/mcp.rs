@@ -9,6 +9,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::agent::{self, Action, Agent, Bounds};
+use crate::wait;
 
 /// Protocol versions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -87,6 +88,26 @@ pub fn tools() -> Value {
             "name": "list_windows",
             "description": "List the open windows with title, class, geometry in screen pixels, and which one is active. On the labwc (Wayland) desktop x, y, width and height are null: Wayland does not tell other programs where windows are.",
             "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true},
+        },
+        {
+            "name": "wait",
+            "description": "Wait for the screen instead of taking screenshots in a loop. until \"change\" returns as soon as the screen differs from the last screenshot (or, with since \"now\" or without a screenshot, from the screen when the call starts); until \"idle\" returns once the screen has not changed for idle_ms, e.g. after a page load. A blinking cursor or a clock does not count as a change. region watches part of the screen in screen pixels. The result says timed_out and changed; it holds a screenshot only with screenshot: true.",
+            "inputSchema": {"type": "object", "properties": {
+                "until": {"type": "string", "enum": ["change", "idle"]},
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": wait::MAX_TIMEOUT_MS, "default": wait::DEFAULT_TIMEOUT_MS},
+                "idle_ms": {"type": "integer", "minimum": wait::MIN_IDLE_MS, "default": wait::DEFAULT_IDLE_MS, "description": "For until idle: quiet time, below timeout_ms"},
+                "since": {"type": "string", "enum": ["screenshot", "now"], "default": "screenshot", "description": "For until change: what the screen is compared with"},
+                "region": {"type": "object", "properties": {
+                    "x": {"type": "integer", "minimum": 0},
+                    "y": {"type": "integer", "minimum": 0},
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                }, "required": ["x", "y", "width", "height"]},
+                "screenshot": {"type": "boolean", "default": false},
+                "max_width": {"type": "integer", "minimum": 1},
+                "max_height": {"type": "integer", "minimum": 1},
+            }, "required": ["until"]},
             "annotations": {"readOnlyHint": true},
         },
     ])
@@ -175,19 +196,46 @@ async fn call(agent: Arc<dyn Agent>, name: &str, args: Value) -> Option<Value> {
                 Err(e) => return Some(tool_error(format!("invalid arguments: {e}"))),
             };
             Some(match blocking(move || agent.screenshot(bounds)).await {
-                Ok(s) => json!({"content": [
-                    {
-                        "type": "image",
-                        "mimeType": "image/png",
-                        "data": base64::engine::general_purpose::STANDARD.encode(&s.png),
-                    },
-                    {
-                        "type": "text",
-                        "text": format!("screen {}x{}, image {}x{}", s.screen_width, s.screen_height, s.width, s.height),
-                    },
-                ]}),
+                Ok(s) => {
+                    wait::SEEN.remember(&s.thumb);
+                    json!({"content": [
+                        {
+                            "type": "image",
+                            "mimeType": "image/png",
+                            "data": base64::engine::general_purpose::STANDARD.encode(&s.png),
+                        },
+                        {
+                            "type": "text",
+                            "text": format!("screen {}x{}, image {}x{}", s.screen_width, s.screen_height, s.width, s.height),
+                        },
+                    ]})
+                }
                 Err(e) => tool_error(format!("{e:#}")),
             })
+        }
+        "wait" => {
+            let req = match wait::Request::parse(args) {
+                Ok(r) => r,
+                Err(e) => return Some(tool_error(format!("invalid arguments: {e}"))),
+            };
+            Some(
+                match blocking(move || wait::run(agent.as_ref(), &wait::SEEN, &req)).await {
+                    Ok(a) => {
+                        let summary = a.summary();
+                        let mut content =
+                            vec![json!({"type": "text", "text": summary.to_string()})];
+                        if let Some(s) = &a.shot {
+                            content.push(json!({
+                                "type": "image",
+                                "mimeType": "image/png",
+                                "data": base64::engine::general_purpose::STANDARD.encode(&s.png),
+                            }));
+                        }
+                        json!({"content": content, "structuredContent": summary})
+                    }
+                    Err(e) => tool_error(format!("{e:#}")),
+                },
+            )
         }
         "list_windows" => Some(match blocking(move || agent.windows()).await {
             Ok(w) => {

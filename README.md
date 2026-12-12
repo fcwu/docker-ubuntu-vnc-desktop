@@ -231,7 +231,7 @@ Then ask Claude in plain words. Some things to try:
 - "Drag the Chromium window to the bottom right of the screen."
 - "Open http://host.docker.internal:3000 in Chromium, sign up with a test account and tell me if any page looks broken." (`host.docker.internal` is the Docker host; on Linux add `--add-host host.docker.internal:host-gateway` to `docker run`.)
 
-The MCP tools are `screenshot`, `click`, `move`, `drag`, `scroll`, `key`, `type` and `list_windows`. The same operations as plain HTTP:
+The MCP tools are `screenshot`, `click`, `move`, `drag`, `scroll`, `key`, `type`, `list_windows` and `wait`. The same operations as plain HTTP:
 
 ```shell
 curl -H 'Authorization: Bearer secret' -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
@@ -241,10 +241,12 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http:
   {"type": "key", "keys": "ctrl+s"}
 ]}'
 curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/wait -d '{"until": "idle", "idle_ms": 1000}'
 ```
 
 - Coordinates are screen pixels. A scaled screenshot reports the real size in `X-Screen-Width`/`X-Screen-Height` (HTTP) or in its text (MCP).
 - Actions: `move`, `click` (`button`, `count`), `down`/`up`, `drag` (`from`, `to`), `scroll` (`dx`, `dy` in wheel clicks), `key` (xdotool names such as `Return`, `ctrl+shift+t`, `super`), `type` (any UTF-8 text) and `wait` (`ms`). A request is checked as a whole before anything runs.
+- `wait` saves screenshots in a loop. `{"until": "change"}` returns as soon as the screen differs from the last screenshot, or from the screen when the call starts with `"since": "now"` or when there was no screenshot yet. `{"until": "idle", "idle_ms": 1000}` returns once the screen has not changed for that long, e.g. after a page load. Both stop at `timeout_ms`, 10000 by default and 60000 at most. `region` (`x`, `y`, `width`, `height`) watches part of the screen, such as a progress bar. The answer has `timed_out` and `changed`, and a screenshot only with `"screenshot": true`, scaled with `max_width`/`max_height`. A blinking cursor or the panel clock does not count as a change, and neither does a single typed character on the whole screen: watch a `region` around the field for that. Changes come from the display server, so a wait costs nothing while the screen is still.
 - The agent API controls the desktop like a VNC viewer does. Set `WEB_PASSWORD` whenever the port is reachable from other machines or from a browser you use for other sites. Requests from other web sites are refused. Set `AGENT_API=false` to turn the agent API off.
 
 ### Browser API

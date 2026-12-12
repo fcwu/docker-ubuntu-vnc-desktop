@@ -32,6 +32,7 @@ use crate::mcp;
 use crate::rfbclient;
 use crate::state::{AppState, ResetOutcome};
 use crate::upload;
+use crate::wait;
 
 pub const STATE_WAIT: Duration = Duration::from_secs(30);
 pub const RESET_WAIT: Duration = Duration::from_secs(40);
@@ -307,6 +308,7 @@ fn app_with(
         .route("/api/screenshot", get(api_screenshot))
         .route("/api/input", post(api_input))
         .route("/api/windows", get(api_windows))
+        .route("/api/wait", post(api_wait))
         .route("/api/mcp", post(api_mcp).get(mcp_get))
         .route("/api/browser", any(api_browser))
         .route("/api/browser/{*rest}", any(api_browser))
@@ -640,22 +642,42 @@ async fn blocking<T: Send + 'static>(
 async fn api_screenshot(State(ctx): State<Ctx>, Query(bounds): Query<Bounds>) -> Response {
     let agent = ctx.state.agent.clone();
     match blocking(move || agent.screenshot(bounds)).await {
-        Ok(s) => (
-            [
-                (header::CONTENT_TYPE, "image/png".to_string()),
-                (header::CACHE_CONTROL, "no-store".to_string()),
-                (
-                    header::HeaderName::from_static("x-screen-width"),
-                    s.screen_width.to_string(),
-                ),
-                (
-                    header::HeaderName::from_static("x-screen-height"),
-                    s.screen_height.to_string(),
-                ),
-            ],
-            s.png,
-        )
-            .into_response(),
+        Ok(s) => {
+            wait::SEEN.remember(&s.thumb);
+            (
+                [
+                    (header::CONTENT_TYPE, "image/png".to_string()),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                    (
+                        header::HeaderName::from_static("x-screen-width"),
+                        s.screen_width.to_string(),
+                    ),
+                    (
+                        header::HeaderName::from_static("x-screen-height"),
+                        s.screen_height.to_string(),
+                    ),
+                ],
+                s.png,
+            )
+                .into_response()
+        }
+        Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// `POST /api/wait`: until the screen changes or settles.
+async fn api_wait(State(ctx): State<Ctx>, body: axum::body::Bytes) -> Response {
+    let req = match serde_json::from_slice(&body)
+        .map_err(anyhow::Error::from)
+        .and_then(wait::Request::parse)
+    {
+        Ok(r) => r,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, &e),
+    };
+    let agent = ctx.state.agent.clone();
+    match blocking(move || wait::run(agent.as_ref(), &wait::SEEN, &req)).await {
+        Ok(a) => Json(json!({ "code": 200, "data": a.json() })).into_response(),
+        Err(e) if e.is::<wait::BadRequest>() => api_error(StatusCode::BAD_REQUEST, &e),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
 }
@@ -2082,15 +2104,16 @@ mod tests {
             Ok((1920, 1080))
         }
         fn screenshot(&self, max: Bounds) -> anyhow::Result<agent::Screenshot> {
-            let (w, h) = agent::fit(1920, 1080, max);
-            let rgb = vec![200; (w * h * 3) as usize];
-            Ok(agent::Screenshot {
-                screen_width: 1920,
-                screen_height: 1080,
-                width: w,
-                height: h,
-                png: agent::encode_png(&rgb, w, h)?,
-            })
+            agent::Screenshot::from_rgb(&vec![200; 1920 * 1080 * 3], 1920, 1080, max)
+        }
+        fn watch(&self) -> anyhow::Result<Box<dyn agent::Watch>> {
+            // A still screen.
+            let still = agent::Picture {
+                width: 1920,
+                height: 1080,
+                rgb: vec![200; 1920 * 1080 * 3],
+            };
+            Ok(Box::new(crate::wait::tests::Script::new(vec![(0, still)])))
         }
         fn run(&self, steps: &[agent::Step]) -> anyhow::Result<()> {
             self.steps.lock().unwrap().extend_from_slice(steps);
@@ -2164,12 +2187,58 @@ mod tests {
             ("GET", "/api/windows"),
             ("POST", "/api/input"),
             ("POST", "/api/mcp"),
+            ("POST", "/api/wait"),
         ] {
             assert_eq!(
                 send(&svc, m, p, &[JSON], "{}").await.0,
                 StatusCode::NOT_FOUND,
                 "{p}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_endpoint() {
+        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
+        let (status, _, body) = send(
+            &svc,
+            "POST",
+            "/api/wait",
+            &[JSON],
+            r#"{"until":"change","since":"now","timeout_ms":200}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = as_json(&body);
+        assert_eq!(v["data"]["timed_out"], true);
+        assert_eq!(v["data"]["changed"], false);
+        assert_eq!(v["data"]["screen_width"], 1920);
+        assert!(v["data"].get("image").is_none());
+
+        let (status, _, body) = send(
+            &svc,
+            "POST",
+            "/api/wait",
+            &[JSON],
+            r#"{"until":"idle","idle_ms":100,"timeout_ms":1000,"screenshot":true,"max_width":480}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let v = as_json(&body);
+        assert_eq!(v["data"]["timed_out"], false);
+        assert_eq!(
+            (v["data"]["width"].as_u64(), v["data"]["height"].as_u64()),
+            (Some(480), Some(270))
+        );
+
+        for bad in [
+            r#"{"until":"never"}"#,
+            r#"{"until":"idle","idle_ms":5000,"timeout_ms":1000}"#,
+            r#"{"until":"change","region":{"x":5000,"y":0,"width":10,"height":10}}"#,
+            "{oops",
+        ] {
+            let (status, _, _) = send(&svc, "POST", "/api/wait", &[JSON], bad).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
     }
 
@@ -2430,7 +2499,8 @@ mod tests {
                 "scroll",
                 "key",
                 "type",
-                "list_windows"
+                "list_windows",
+                "wait"
             ]
         );
 
@@ -2474,6 +2544,25 @@ mod tests {
             "params": {"name": "list_windows"}}))
         .await;
         assert_eq!(as_json(&body)["result"]["structuredContent"]["active"], 7);
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "wait", "arguments": {"until": "change", "since": "now", "timeout_ms": 200}}}))
+        .await;
+        let v = as_json(&body);
+        assert_eq!(v["result"]["structuredContent"]["timed_out"], true);
+        assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1);
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "wait", "arguments": {"until": "idle", "idle_ms": 100, "timeout_ms": 1000, "screenshot": true, "max_width": 960}}}))
+        .await;
+        let v = as_json(&body);
+        assert_eq!(v["result"]["structuredContent"]["timed_out"], false);
+        assert_eq!(v["result"]["content"][1]["type"], "image");
+
+        let (_, _, body) = call(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "wait", "arguments": {"until": "later"}}}))
+        .await;
+        assert_eq!(as_json(&body)["result"]["isError"], true);
 
         let (status, _, body) = send(&svc, "POST", "/api/mcp", &[JSON], "{oops").await;
         assert_eq!(status, StatusCode::OK);

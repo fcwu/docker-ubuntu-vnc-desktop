@@ -55,7 +55,7 @@ When `USER` is set to a name other than `root`, the runtime SHALL create that ac
 - **THEN** the container exits with a non-zero status and an error message naming `USER`
 
 ### Requirement: VNC options
-`VNC_PASSWORD` SHALL protect only the VNC server on port 5900, for VNC viewers that connect there directly; the web client SHALL never ask for it. In the X11 flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In `gnome` on `ubuntu:26.04`, `VNC_PASSWORD` SHALL make the VNC server in `vncd` require that password with VNC authentication, only its first 8 characters counting, and `XVNC_ARGS` SHALL be ignored with a warning in the log. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. When `X11VNC_ARGS` is set, the runtime SHALL log a warning that names `XVNC_ARGS` and SHALL NOT pass its value to any program.
+`VNC_PASSWORD` SHALL protect only the VNC server on port 5900, for VNC viewers that connect there directly; the web client SHALL never ask for it. In the X11 flavors, `VNC_PASSWORD` SHALL make Xvnc require that password (VNC authentication, only its first 8 characters count), and `XVNC_ARGS` SHALL be appended to the Xvnc command line, split with shell quoting rules. In `gnome` on `ubuntu:26.04`, `VNC_PASSWORD` SHALL make the VNC server in `vncd` require that password with VNC authentication, only its first 8 characters counting, and `XVNC_ARGS` SHALL be ignored with a warning in the log. In the `labwc` flavor, `VNC_PASSWORD` SHALL make wayvnc require the desktop user's name and that password, and `XVNC_ARGS` SHALL be ignored with a warning in the log. Without `VNC_PASSWORD` the VNC server SHALL accept connections without a password. `X11VNC_ARGS` SHALL be ignored without a warning and SHALL NOT be passed to any program.
 
 #### Scenario: VNC password
 - **WHEN** an `xfce4` container starts with `VNC_PASSWORD=secret`
@@ -75,7 +75,7 @@ When `USER` is set to a name other than `root`, the runtime SHALL create that ac
 
 #### Scenario: Extra x11vnc arguments
 - **WHEN** `X11VNC_ARGS="-multiptr"` is set
-- **THEN** the desktop starts, the log warns that `X11VNC_ARGS` is ignored and names `XVNC_ARGS`, and no process gets `-multiptr`
+- **THEN** the desktop starts and no process gets `-multiptr`
 
 ### Requirement: Screen resolution
 `RESOLUTION=WxH` SHALL set a fixed screen size and disable automatic resizing by the web client. Without it the initial size SHALL be 1024x768 and the web client MAY resize it. Widths and heights outside 1..8192 SHALL be rejected at startup. A resize SHALL change the size of the running screen, keeping the desktop session, its windows and VNC connections: through RANDR in the X11 flavors, through the output mode of the headless output in the `labwc` flavor, and through the size of GNOME Shell's virtual monitor in `gnome` on `ubuntu:26.04`. Only when that fails SHALL the runtime restart the display group at the new size. VNC clients SHALL NOT be able to change the screen size themselves.
@@ -273,3 +273,25 @@ When the agent API is on, which it is unless `AGENT_API` is `false`, Chromium st
 #### Scenario: Agent API off
 - **WHEN** the container runs with `AGENT_API=false` and the user starts Chromium
 - **THEN** nothing listens on port 9222
+
+### Requirement: Chromium closes cleanly at shutdown
+When `vncd` shuts down and the agent API is on, it SHALL send the DevTools command `Browser.close` to the Chromium listening on 127.0.0.1:9222 and wait until the DevTools port is closed and no Chromium browser process remains, for at most 5 seconds, before stopping the desktop programs. When nothing listens on the port it SHALL go on at once.
+
+#### Scenario: Cookie survives a restart
+- **WHEN** the container runs with its home directory on a volume, a site sets a cookie with `Max-Age=86400` in Chromium, and the container is stopped with `docker stop` and started again
+- **THEN** Chromium sends that cookie to the site again
+
+#### Scenario: No Chromium running
+- **WHEN** the container stops and no Chromium runs
+- **THEN** shutdown does not wait for Chromium
+
+### Requirement: Lean Chromium in the labwc flavor
+In the `labwc` flavor, Chromium started on the desktop by any means SHALL run without a GPU process, with `--renderer-process-limit=1`, and without the Translate, MediaRouter, OptimizationHints and spare-renderer features. Other flavors SHALL start Chromium without these flags.
+
+#### Scenario: No GPU process on labwc
+- **WHEN** a `labwc` container opens three tabs on different sites in Chromium
+- **THEN** `ps` shows no `--type=gpu-process`, and the pages render on the desktop
+
+#### Scenario: Other flavors unchanged
+- **WHEN** an `xfce4` container starts Chromium
+- **THEN** Chromium runs a `--type=gpu-process` and its command line has no `--renderer-process-limit`

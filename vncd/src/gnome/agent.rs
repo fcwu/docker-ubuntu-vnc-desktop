@@ -11,7 +11,10 @@ use tracing::{debug, warn};
 
 use super::Gnome;
 use super::mutter::{AXIS_HORIZONTAL, AXIS_VERTICAL, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
-use crate::agent::{self, Agent, Bounds, PixelFormat, Screenshot, Step, Window, WindowList};
+use super::screen::Screen;
+use crate::agent::{
+    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, Window, WindowList,
+};
 use crate::webrtc::capture::Frame;
 
 /// How long keys sent to Mutter take to reach the focused program.
@@ -140,6 +143,35 @@ pub fn parse_windows(json: &str) -> Result<WindowList> {
     })
 }
 
+/// The screen as it changes: the screen cast sends a frame after each
+/// change.
+struct GnomeWatch {
+    screen: Arc<Screen>,
+    /// Sequence number of the last frame handed out.
+    seq: Option<u64>,
+}
+
+impl Watch for GnomeWatch {
+    fn next(&mut self, deadline: Instant) -> Result<Option<Picture>> {
+        let next = match self.seq {
+            None => self
+                .screen
+                .latest()
+                .or_else(|| self.screen.wait_after(0, deadline)),
+            Some(seq) => self.screen.wait_after(seq, deadline),
+        };
+        let Some((seq, f)) = next else {
+            return Ok(None);
+        };
+        self.seq = Some(seq);
+        Ok(Some(Picture {
+            width: f.width,
+            height: f.height,
+            rgb: frame_rgb(&f)?,
+        }))
+    }
+}
+
 fn frame_rgb(f: &Frame) -> Result<Vec<u8>> {
     let format = PixelFormat {
         bits_per_pixel: 32,
@@ -159,17 +191,14 @@ impl Agent for GnomeAgent {
 
     fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
         let f = self.frame()?;
-        let (w, h) = (f.width, f.height);
-        let rgb = frame_rgb(&f)?;
-        let (nw, nh) = agent::fit(w, h, max);
-        let rgb = agent::scale_rgb(&rgb, w, h, nw, nh);
-        Ok(Screenshot {
-            screen_width: w,
-            screen_height: h,
-            width: nw,
-            height: nh,
-            png: agent::encode_png(&rgb, nw, nh)?,
-        })
+        Screenshot::from_rgb(&frame_rgb(&f)?, f.width, f.height, max)
+    }
+
+    fn watch(&self) -> Result<Box<dyn Watch>> {
+        Ok(Box::new(GnomeWatch {
+            screen: self.gnome.screen.clone(),
+            seq: None,
+        }))
     }
 
     fn run(&self, steps: &[Step]) -> Result<()> {

@@ -37,7 +37,9 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-use crate::agent::{self, Agent, Bounds, PixelFormat, Screenshot, Step, Window, WindowList};
+use crate::agent::{
+    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, Window, WindowList,
+};
 use crate::webrtc::capture::{Capture, Frame};
 use crate::wlime::Ime;
 use crate::wlkeys::{self, Page};
@@ -82,17 +84,14 @@ impl Agent for WlAgent {
         let frame = cap
             .grab(false, Instant::now() + Duration::from_secs(2))?
             .context("labwc sent no screen picture in time")?;
-        let (w, h) = (frame.width, frame.height);
-        let rgb = frame_rgb(&frame)?;
-        let (nw, nh) = agent::fit(w, h, max);
-        let rgb = agent::scale_rgb(&rgb, w, h, nw, nh);
-        Ok(Screenshot {
-            screen_width: w,
-            screen_height: h,
-            width: nw,
-            height: nh,
-            png: agent::encode_png(&rgb, nw, nh)?,
-        })
+        Screenshot::from_rgb(&frame_rgb(&frame)?, frame.width, frame.height, max)
+    }
+
+    fn watch(&self) -> Result<Box<dyn Watch>> {
+        Ok(Box::new(WlWatch {
+            cap: Capture::connect(&self.socket)?,
+            first: true,
+        }))
     }
 
     fn run(&self, steps: &[Step]) -> Result<()> {
@@ -119,6 +118,32 @@ impl Agent for WlAgent {
         }
         debug!("typing {} characters on the virtual keyboard", syms.len());
         self.run(&[Step::Text(syms)])
+    }
+}
+
+/// The screen as it changes, from screencopy with damage: labwc answers
+/// a copy only after something was drawn.
+struct WlWatch {
+    cap: Capture,
+    first: bool,
+}
+
+impl Watch for WlWatch {
+    fn next(&mut self, deadline: Instant) -> Result<Option<Picture>> {
+        let damage = !std::mem::take(&mut self.first);
+        let deadline = if damage {
+            deadline
+        } else {
+            deadline.max(Instant::now() + Duration::from_secs(2))
+        };
+        let Some(frame) = self.cap.grab(damage, deadline)? else {
+            return Ok(None);
+        };
+        Ok(Some(Picture {
+            width: frame.width,
+            height: frame.height,
+            rgb: frame_rgb(&frame)?,
+        }))
     }
 }
 

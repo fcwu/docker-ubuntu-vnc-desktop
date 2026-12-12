@@ -229,7 +229,7 @@ claude mcp add --transport http desktop http://localhost:6080/api/mcp \
 - 「把 Chromium 視窗拖到螢幕右下角。」
 - 「在 Chromium 開 http://host.docker.internal:3000，用測試帳號註冊，告訴我有沒有哪頁壞掉。」（`host.docker.internal` 是 Docker host；Linux 上 `docker run` 要加 `--add-host host.docker.internal:host-gateway`。）
 
-MCP 工具有 `screenshot`、`click`、`move`、`drag`、`scroll`、`key`、`type`、`list_windows`。同樣的操作用 HTTP：
+MCP 工具有 `screenshot`、`click`、`move`、`drag`、`scroll`、`key`、`type`、`list_windows`、`wait`。同樣的操作用 HTTP：
 
 ```shell
 curl -H 'Authorization: Bearer secret' -o screen.png 'http://localhost:6080/api/screenshot?max_width=1280'
@@ -239,10 +239,12 @@ curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http:
   {"type": "key", "keys": "ctrl+s"}
 ]}'
 curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
+curl -H 'Authorization: Bearer secret' -H 'Content-Type: application/json' http://localhost:6080/api/wait -d '{"until": "idle", "idle_ms": 1000}'
 ```
 
 - 座標是螢幕像素。縮小的截圖會在 `X-Screen-Width`/`X-Screen-Height`（HTTP）或文字內容（MCP）附上實際大小。
 - 動作：`move`、`click`（`button`、`count`）、`down`/`up`、`drag`（`from`、`to`）、`scroll`（`dx`、`dy`，單位是滾輪格數）、`key`（xdotool 名稱，例如 `Return`、`ctrl+shift+t`、`super`）、`type`（任何 UTF-8 文字）、`wait`（`ms`）。整個請求先檢查過才會執行。
+- `wait` 省下反覆截圖。`{"until": "change"}` 在畫面跟上一張截圖不同時立刻回來；加 `"since": "now"` 或還沒截過圖時，改跟呼叫當下的畫面比。`{"until": "idle", "idle_ms": 1000}` 在畫面靜止這麼久之後回來，例如網頁載入完。兩者最多等到 `timeout_ms`，預設 10000，上限 60000。`region`（`x`、`y`、`width`、`height`）只看畫面的一部分，例如進度條。回應有 `timed_out` 和 `changed`，只有 `"screenshot": true` 才附截圖，可用 `max_width`/`max_height` 縮小。游標閃爍或面板時鐘不算變化，整個畫面上只多打一個字也不算：要看這種變化，就用 `region` 框住輸入欄。變化由顯示伺服器通知，畫面不動時等待不耗資源。
 - Agent API 操作桌面的權限跟 VNC viewer 一樣。只要其他機器連得到這個 port，或你會用同一個瀏覽器逛其他網站，就要設 `WEB_PASSWORD`。來自其他網站的請求會被拒絕。設 `AGENT_API=false` 可以關掉 agent API。
 
 ### 看著 agent 操作、隨時暫停

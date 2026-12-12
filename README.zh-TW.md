@@ -6,7 +6,11 @@
 
 *A desktop for humans and AI, in harmony.*
 
-DeskDuet 是一個 Docker image，提供 Ubuntu 或 Debian 桌面：人在瀏覽器裡操作，AI agent 同時透過 HTTP API 或 MCP 操作同一個桌面。桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
+DeskDuet 把 Ubuntu 或 Debian 桌面裝進 Docker 容器，直接在瀏覽器裡打開。你隨時都能進去看：Wayland 桌面有影像也有聲音，想接手就直接拿滑鼠。
+
+你的 AI agent 同時在同一個桌面上工作，透過 MCP 或 HTTP API 截圖、操作滑鼠鍵盤，也能用 DevTools protocol 操作瀏覽器。它點的每一下你都看得到。
+
+桌面有 Xfce、Ubuntu 外觀的 GNOME，或 Wayland 上的 labwc。
 
 DeskDuet 到 6.x 為止叫 `docker-ubuntu-vnc-desktop`。那些 image 留在 `ghcr.io/fcwu/docker-ubuntu-vnc-desktop`，不再更新；請改用 `ghcr.io/fcwu/deskduet`。
 

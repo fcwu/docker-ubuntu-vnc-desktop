@@ -2745,9 +2745,16 @@ mod tests {
     async fn agent_pause_covers_exec_files_and_clipboard() {
         crate::procs::become_subreaper();
         crate::procs::start_reaper().unwrap();
-        let (svc, _, _d) = agent_setup(&[("AGENT_API", "true")]);
-        let out = tempfile::tempdir().unwrap();
-        let marker = out.path().join("ran");
+        // The desktop user's home is a temporary directory, so the test
+        // needs no access to /root and runs without root.
+        let home = tempfile::tempdir().unwrap();
+        let (state, fake, _d) = setup(&[("AGENT_API", "true")]);
+        let mut cfg = state.cfg.clone();
+        cfg.home = home.path().to_path_buf();
+        let state = AppState::with_agent(cfg, fake, Arc::new(FakeAgent::default()));
+        let auth = web_auth(&state.cfg);
+        let svc = app(state, auth);
+        let marker = home.path().join("ran");
         let touch = json!({"command": format!("touch {}", marker.display())});
         let pause = |on: bool| {
             let svc = svc.clone();
@@ -2778,8 +2785,10 @@ mod tests {
         // Reads keep working.
         let r = mcp_call(&svc, "clipboard_get", json!({})).await;
         assert_eq!(text(&r), "before");
-        let r = mcp_call(&svc, "read_file", json!({"path": "/etc/hostname"})).await;
-        assert!(!text(&r).starts_with("Paused"));
+        assert!(!home.path().join("vncd-paused-test").exists());
+        std::fs::write(home.path().join("seen.txt"), "here").unwrap();
+        let r = mcp_call(&svc, "read_file", json!({"path": "seen.txt"})).await;
+        assert_eq!(text(&r), "here");
 
         assert_eq!(pause(false).await, StatusCode::OK);
         let r = mcp_call(&svc, "exec", touch).await;

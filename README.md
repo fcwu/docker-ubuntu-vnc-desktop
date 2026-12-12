@@ -84,33 +84,32 @@ Memory was measured on arm64. On Ubuntu, `gnome` looks like a fresh Ubuntu Deskt
 
 ## Environment variables
 
-The container works without any settings. Passwords, a non-root user, a fixed screen size and the other options are set with environment variables: pass them with `-e` and combine as many as you need.
+The container works without any settings. To put a desktop on your network behind a password and work in it as your own user instead of root:
 
 ```shell
-docker run -p 6080:80 \
-  -e USER=doro -e PASSWORD=secret \
-  -e WEB_PASSWORD=webpass -e RESOLUTION=1920x1080 \
+docker run -d -p 6080:80 \
+  -e WEB_PASSWORD=web-secret \
+  -e USER=doro -e PASSWORD=sudo-secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `USER` | `root` | Desktop user, created on first start with `sudo` rights; the desktop runs as this user |
-| `PASSWORD` | `ubuntu` | Password of `USER` (not used for root) |
+| `PASSWORD` | `ubuntu` | Password of `USER`, for `sudo`; not used for root |
+| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
 | `WEB_PASSWORD` | | Password of the web client and the HTTP API; see [Passwords](#passwords) |
-| `HTTP_PASSWORD` | | Older name of `WEB_PASSWORD`, still accepted; `WEB_PASSWORD` wins when both are set |
-| `VNC_PASSWORD` | | Password for VNC viewers on port 5900 only; see [Passwords](#passwords) |
-| `RESOLUTION` | follows the browser window | Fixed screen size such as `1920x1080`; see [Features](#features) |
 | `HTTP_PORT` | `80` | Port of the web client inside the container |
 | `RELATIVE_URL_ROOT` | | Serve under `/<prefix>/` as well; see [Serving under a sub-path](#serving-under-a-sub-path) |
-| `LANG` | `C.UTF-8` | Locale of the desktop; set another UTF-8 locale if the image has it |
-| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
 | `AGENT_API` | `true` | `false` turns off the screenshot, input, MCP and browser endpoints for AI agents; see [Agent API and MCP](#agent-api-and-mcp) |
+| `RESOLUTION` | follows the browser window | Fixed screen size such as `1920x1080` |
+| `VNC_PASSWORD` | | Password for VNC viewers on port 5900 only; see [Passwords](#passwords) |
+| `XVNC_ARGS` | | Extra [Xvnc](https://tigervnc.org/doc/Xvnc.html) arguments, e.g. `-ZlibLevel 1`; ignored with a warning on Wayland |
 | `WEBRTC_PORT` | `8443` | Wayland only: UDP port of the WebRTC stream; publish it with `-p 8443:8443/udp` |
 | `WEBRTC_HOST` | host of the page URL | Wayland only: address browsers send the WebRTC stream to; see [Wayland desktops](#wayland-desktops-video-and-sound) |
 | `VNCD_LOG` | `info` | Log filter of `vncd`, e.g. `debug` |
 
-`PASSWORD`, `VNC_PASSWORD`, `WEB_PASSWORD` and `HTTP_PASSWORD` are removed from the environment of every process in the desktop.
+`PASSWORD`, `WEB_PASSWORD` and `VNC_PASSWORD` are removed from the environment of every process in the desktop.
 
 ### Passwords
 

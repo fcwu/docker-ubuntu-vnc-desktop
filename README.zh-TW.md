@@ -78,33 +78,32 @@ Image 發佈在 `ghcr.io/fcwu/deskduet`，支援 `linux/amd64` 和 `linux/arm64`
 
 ## 環境變數
 
-不設任何變數就能用。密碼、非 root 使用者、固定解析度等選項都用環境變數設定：用 `-e` 傳入，可以任意組合。
+不設任何變數就能用。例如要把桌面放在區網上、加上密碼，並用自己的帳號而不是 root 操作：
 
 ```shell
-docker run -p 6080:80 \
-  -e USER=doro -e PASSWORD=secret \
-  -e WEB_PASSWORD=webpass -e RESOLUTION=1920x1080 \
+docker run -d -p 6080:80 \
+  -e WEB_PASSWORD=web-secret \
+  -e USER=doro -e PASSWORD=sudo-secret \
   -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
 ```
 
 | 變數 | 預設 | 說明 |
 |------|------|------|
 | `USER` | `root` | 桌面使用者，第一次啟動時建立並給 `sudo` 權限；桌面以這個使用者執行 |
-| `PASSWORD` | `ubuntu` | `USER` 的密碼（root 不使用） |
+| `PASSWORD` | `ubuntu` | `USER` 的密碼，給 `sudo` 用；root 不使用 |
+| `LANG` | `C.UTF-8` | 桌面的 locale；image 裡有的 UTF-8 locale 都可以設 |
 | `WEB_PASSWORD` | | 網頁用戶端與 HTTP API 的密碼，見[密碼](#密碼) |
-| `HTTP_PASSWORD` | | `WEB_PASSWORD` 的舊名稱，仍然有效；兩個都設時用 `WEB_PASSWORD` |
-| `VNC_PASSWORD` | | 只給連 5900 port 的 VNC viewer 用，見[密碼](#密碼) |
-| `RESOLUTION` | 跟著瀏覽器視窗 | 固定解析度，例如 `1920x1080`；見 [功能](#功能) |
 | `HTTP_PORT` | `80` | 容器內網頁用戶端的 port |
 | `RELATIVE_URL_ROOT` | | 同時在 `/<prefix>/` 下提供服務；見 [子路徑](#子路徑) |
-| `LANG` | `C.UTF-8` | 桌面的 locale；image 裡有的 UTF-8 locale 都可以設 |
-| `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
 | `AGENT_API` | `true` | 設 `false` 關閉給 AI agent 用的截圖、輸入、MCP 和瀏覽器 endpoint；見 [Agent API 與 MCP](#agent-api-與-mcp) |
+| `RESOLUTION` | 跟著瀏覽器視窗 | 固定解析度，例如 `1920x1080` |
+| `VNC_PASSWORD` | | 只給連 5900 port 的 VNC viewer 用，見[密碼](#密碼) |
+| `XVNC_ARGS` | | 額外的 [Xvnc](https://tigervnc.org/doc/Xvnc.html) 參數，例如 `-ZlibLevel 1`；Wayland 上會忽略並印出警告 |
 | `WEBRTC_PORT` | `8443` | 僅 Wayland：WebRTC 串流的 UDP port；用 `-p 8443:8443/udp` 開出來 |
 | `WEBRTC_HOST` | 頁面網址的 host | 僅 Wayland：瀏覽器送 WebRTC 串流的目標位址；見 [Wayland 桌面的影音](#wayland-桌面的影音) |
 | `VNCD_LOG` | `info` | `vncd` 的 log filter，例如 `debug` |
 
-`PASSWORD`、`VNC_PASSWORD`、`WEB_PASSWORD`、`HTTP_PASSWORD` 會從桌面所有程序的環境變數中移除。
+`PASSWORD`、`WEB_PASSWORD`、`VNC_PASSWORD` 會從桌面所有程序的環境變數中移除。
 
 ### 密碼
 

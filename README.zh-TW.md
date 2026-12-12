@@ -119,7 +119,7 @@ docker run -d -p 6080:80 \
 docker run -p 6080:80 -p 8443:8443/udp ghcr.io/fcwu/deskduet:<version>-ubuntu-26.04-labwc
 ```
 
-`labwc` 是輕量的選擇：[labwc](https://labwc.github.io) compositor 加 waybar 面板、foot 終端機和 Chromium，閒置約 80 MiB。26.04 的 `gnome` 是完整的 Ubuntu Desktop（GNOME Shell 50），因為 GNOME Shell 用軟體繪圖，閒置約 950 MiB。
+`labwc` 是輕量的選擇：[labwc](https://labwc.github.io) compositor 加 waybar 面板、foot 終端機和 Chromium，閒置約 80 MiB。為了省記憶體，這裡的 Chromium 不支援 WebGL，改用軟體繪圖。26.04 的 `gnome` 是完整的 Ubuntu Desktop（GNOME Shell 50），因為 GNOME Shell 用軟體繪圖，閒置約 950 MiB。
 
 <img src="screenshots/ubuntu-26.04-labwc.jpg" width=700/>
 

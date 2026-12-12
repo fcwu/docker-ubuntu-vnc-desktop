@@ -1,0 +1,7 @@
+# The labwc flavor is the light one: Chromium there gives up WebGL for
+# about a third less memory. It draws in software inside the browser
+# process with no GPU process, keeps renderer processes to the fewest site
+# isolation allows, and turns off background features. Installed by DeskDuet.
+if [ "$VNCD_DESKTOP" = labwc ]; then
+  export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-gpu --in-process-gpu --renderer-process-limit=1 --disable-features=Translate,MediaRouter,OptimizationHints,SpareRendererForSitePerProcess --no-first-run"
+fi

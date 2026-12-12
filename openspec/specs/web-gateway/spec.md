@@ -90,7 +90,7 @@ When `RELATIVE_URL_ROOT=prefix` is set, every path SHALL also be served under `/
 - **THEN** the desktop is shown and the WebSocket connects to `/approot/websockify`
 
 ### Requirement: Clipboard channel
-A WebSocket upgrade on `/api/clipboard` SHALL carry the desktop clipboard as UTF-8 text in JSON text frames. On connect the gateway SHALL send `{"text": T, "initial": true}` with the current desktop clipboard text (empty when there is none). When the desktop clipboard changes, it SHALL send `{"text": T, "initial": false}` to every connected client except the one the change came from. A client message `{"text": T}` SHALL set the desktop clipboard to `T`. Text larger than 1 MiB of UTF-8 and malformed messages SHALL be ignored without closing the connection. The endpoint SHALL be subject to `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths.
+A WebSocket upgrade on `/api/clipboard` SHALL carry the desktop clipboard as UTF-8 text in JSON text frames. On connect the gateway SHALL send `{"text": T, "initial": true}` with the current desktop clipboard text (empty when there is none). When the desktop clipboard changes, it SHALL send `{"text": T, "initial": false}` to every connected client except the one the change came from. A client message `{"text": T}` SHALL set the desktop clipboard to `T`. Text larger than 1 MiB of UTF-8 and malformed messages SHALL be ignored without closing the connection. The endpoint SHALL be subject to the web password and `RELATIVE_URL_ROOT` like the other API paths.
 
 #### Scenario: Initial text
 - **WHEN** the desktop clipboard holds `你好` and a client connects to `/api/clipboard`
@@ -105,7 +105,7 @@ A WebSocket upgrade on `/api/clipboard` SHALL carry the desktop clipboard as UTF
 - **THEN** the desktop clipboard is unchanged and the connection stays open
 
 #### Scenario: Authentication
-- **WHEN** `HTTP_PASSWORD` is set and a client opens `/api/clipboard` without credentials
+- **WHEN** `WEB_PASSWORD` is set and a client opens `/api/clipboard` without credentials
 - **THEN** the upgrade is refused with 401
 
 ### Requirement: Web client clipboard sync
@@ -126,17 +126,6 @@ In every context the noVNC clipboard panel SHALL show the latest desktop text, a
 #### Scenario: Insecure context
 - **WHEN** the page is opened over plain HTTP on a host other than `localhost`
 - **THEN** typing `中文` into the noVNC clipboard panel sets the desktop clipboard to `中文`, and desktop copies appear in the panel
-
-### Requirement: Removed HTTPS settings
-The gateway SHALL serve only plain HTTP and SHALL NOT listen on `SSL_PORT`. When `SSL_PORT` is set to any non-empty value, `vncd` SHALL log a warning at startup that built-in HTTPS was removed, that `SSL_PORT`, `SSL_CERT` and `SSL_KEY` are ignored, and that TLS belongs in a reverse proxy, with a link to the README section "Running behind a reverse proxy"; it SHALL then start normally and serve plain HTTP on `HTTP_PORT`. The value of `SSL_PORT` SHALL NOT be parsed, so an invalid value does not stop startup.
-
-#### Scenario: Upgraded container still sets SSL_PORT
-- **WHEN** the container starts with `SSL_PORT=443` and a certificate mounted at `/etc/nginx/ssl`
-- **THEN** the log contains a warning that names `SSL_PORT` and the reverse-proxy README section, nothing listens on 443, and `http://host:<published HTTP port>/` serves the client
-
-#### Scenario: No warning by default
-- **WHEN** the container starts without `SSL_PORT`
-- **THEN** no warning about HTTPS is logged
 
 ### Requirement: Reverse proxy
 The gateway SHALL work behind a reverse proxy that terminates TLS and forwards requests, including WebSocket upgrades, to `HTTP_PORT` over plain HTTP. The web client SHALL derive the WebSocket scheme, host, port and path from the page URL, so that a page loaded over `https://` connects to `wss://` on the same origin. Together with `RELATIVE_URL_ROOT`, the gateway SHALL work when the proxy forwards a sub-path unchanged.
@@ -161,7 +150,7 @@ The dock of the web client SHALL have an icon button with the tooltip "Fit deskt
 - **THEN** the button is disabled and its tooltip says the size is fixed by `RESOLUTION`
 
 ### Requirement: Text input API
-`POST /api/type` with a JSON body `{"text": T}` SHALL type `T` into the desktop's focused window as key presses, including characters that are not on the desktop keyboard map such as Chinese. It SHALL respond 200 once every character has been typed. The endpoint SHALL be served whether or not `AGENT_API` is enabled. It SHALL be subject to `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths, SHALL refuse with 403 a request whose `Sec-Fetch-Site` is neither `same-origin` nor `none`, without comparing `Origin` with `Host`, and SHALL refuse a body that is not `application/json` with 415. A body that is not valid JSON, has no string `text`, or holds more than 4096 characters SHALL be refused with 400 without typing anything. Typing any number of distinct characters SHALL NOT exhaust the desktop keyboard map.
+`POST /api/type` with a JSON body `{"text": T}` SHALL type `T` into the desktop's focused window as key presses, including characters that are not on the desktop keyboard map such as Chinese. It SHALL respond 200 once every character has been typed. The endpoint SHALL be served whether or not `AGENT_API` is enabled. It SHALL be subject to the web password and `RELATIVE_URL_ROOT` like the other API paths, SHALL refuse with 403 a request whose `Sec-Fetch-Site` is neither `same-origin` nor `none`, without comparing `Origin` with `Host`, and SHALL refuse a body that is not `application/json` with 415. A body that is not valid JSON, has no string `text`, or holds more than 4096 characters SHALL be refused with 400 without typing anything. Typing any number of distinct characters SHALL NOT exhaust the desktop keyboard map.
 
 #### Scenario: Chinese text
 - **WHEN** a desktop text editor has focus and a client posts `{"text":"中文輸入"}` to `/api/type`
@@ -243,7 +232,7 @@ On devices without touch input, the web client SHALL let the browser's own input
 - **THEN** the result holds a PNG image at most 1024 pixels wide and the text `screen 1920x1080` for a 1920x1080 screen
 
 ### Requirement: File upload API
-`POST /api/upload?name=N` SHALL store the request body as a file in the desktop user's home directory and return `{"code":200,"data":{"name":S}}`, where `S` is the stored file name. When a file named `N` exists, the gateway SHALL store the body under the first free name of the form `stem (k).ext` (k = 1, 2, ...) and SHALL never overwrite an existing file. The file SHALL appear under its final name only after the whole body was received, owned by the desktop user with mode 0644. The request SHALL be refused with 400 when `N` is missing, empty, `.` or `..`, contains `/` or NUL, or is longer than 255 bytes; with 415 when `Content-Type` is not `application/octet-stream`; and with 403 when a `Sec-Fetch-Site` header is present and is neither `same-origin` nor `none`. The body size SHALL not be limited by the gateway. The endpoint SHALL be subject to `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths.
+`POST /api/upload?name=N` SHALL store the request body as a file in the desktop user's home directory and return `{"code":200,"data":{"name":S}}`, where `S` is the stored file name. When a file named `N` exists, the gateway SHALL store the body under the first free name of the form `stem (k).ext` (k = 1, 2, ...) and SHALL never overwrite an existing file. The file SHALL appear under its final name only after the whole body was received, owned by the desktop user with mode 0644. The request SHALL be refused with 400 when `N` is missing, empty, `.` or `..`, contains `/` or NUL, or is longer than 255 bytes; with 415 when `Content-Type` is not `application/octet-stream`; and with 403 when a `Sec-Fetch-Site` header is present and is neither `same-origin` nor `none`. The body size SHALL not be limited by the gateway. The endpoint SHALL be subject to the web password and `RELATIVE_URL_ROOT` like the other API paths.
 
 #### Scenario: Upload into the home directory
 - **WHEN** `USER=doro` and a client posts `hello` with `name=notes.txt`
@@ -288,14 +277,14 @@ In the Wayland flavors (`labwc`, and `gnome` on `ubuntu:26.04`) `vncd` SHALL str
 - **THEN** the log says so, `/api/state` reports `webrtcAvailable: false` and VNC works
 
 ### Requirement: WebRTC signaling
-`GET /api/webrtc` SHALL upgrade to a WebSocket on which the browser sends an SDP offer for receive-only video and audio and `vncd` answers with an SDP answer. The path SHALL follow `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths, SHALL answer 403 when `Sec-Fetch-Site` is `cross-site`, and SHALL answer 404 in the X11 flavors. The UDP socket SHALL drop datagrams that do not belong to a peer created through signaling.
+`GET /api/webrtc` SHALL upgrade to a WebSocket on which the browser sends an SDP offer for receive-only video and audio and `vncd` answers with an SDP answer. The path SHALL follow the web password and `RELATIVE_URL_ROOT` like the other API paths, SHALL answer 403 when `Sec-Fetch-Site` is `cross-site`, and SHALL answer 404 in the X11 flavors. The UDP socket SHALL drop datagrams that do not belong to a peer created through signaling.
 
 #### Scenario: Cross-site page
 - **WHEN** a page on another site opens a WebSocket to `/api/webrtc`
 - **THEN** the upgrade is refused with 403
 
 #### Scenario: Password
-- **WHEN** the container runs with `HTTP_PASSWORD` and a client opens `/api/webrtc` without credentials
+- **WHEN** the container runs with `WEB_PASSWORD` and a client opens `/api/webrtc` without credentials
 - **THEN** the response is 401
 
 ### Requirement: Web client WebRTC view
@@ -368,7 +357,7 @@ While sound is available and off, the sound control SHALL be highlighted, and a 
 - **THEN** the dock slides in with "Reconnecting..." and stays shown until the desktop is back
 
 ### Requirement: Web password
-`WEB_PASSWORD` SHALL be the password of the web side. `HTTP_PASSWORD` SHALL be accepted as an alias: when only `HTTP_PASSWORD` is set, it SHALL act as `WEB_PASSWORD`; when both are set, `WEB_PASSWORD` SHALL be used and `vncd` SHALL log at start that `HTTP_PASSWORD` is ignored. An empty value SHALL count as unset. When a web password is set, every request on the public HTTP ports SHALL be served only with a valid session or valid password credentials, except `POST /api/login` and the login page; this covers the web client and its static files, the VNC WebSocket, and every `/api/` path including the agent endpoints and `/api/mcp`. The password SHALL be compared over its full length in constant time. A request without access SHALL get the login page with status 401 when it is a `GET` for a page path outside `/api/` and other than the WebSocket endpoints, and status 401 with no body otherwise. No response SHALL carry `WWW-Authenticate: Basic`.
+`WEB_PASSWORD` SHALL be the password of the web side. An empty value SHALL count as unset. `HTTP_PASSWORD`, its former name, SHALL NOT be read as a password: when `HTTP_PASSWORD` is set to a non-empty value and `WEB_PASSWORD` is not, `vncd` SHALL exit at start with an error that names `WEB_PASSWORD`, before starting any program, so a container that relied on the old name does not come up without a password. When both are set, `WEB_PASSWORD` SHALL be used and `HTTP_PASSWORD` SHALL be ignored without a warning. When a web password is set, every request on the public HTTP ports SHALL be served only with a valid session or valid password credentials, except `POST /api/login` and the login page; this covers the web client and its static files, the VNC WebSocket, and every `/api/` path including the agent endpoints and `/api/mcp`. The password SHALL be compared over its full length in constant time. A request without access SHALL get the login page with status 401 when it is a `GET` for a page path outside `/api/` and other than the WebSocket endpoints, and status 401 with no body otherwise. No response SHALL carry `WWW-Authenticate: Basic`.
 
 #### Scenario: Login page instead of the browser popup
 - **WHEN** the container runs with `WEB_PASSWORD=secret` and a browser opens `/`
@@ -379,15 +368,15 @@ While sound is available and off, the sound control SHALL be highlighted, and a 
 - **THEN** each request gets status 401
 
 #### Scenario: Alias
-- **WHEN** the container runs with only `HTTP_PASSWORD=secret`
-- **THEN** it behaves the same as with `WEB_PASSWORD=secret`
+- **WHEN** the container starts with only `HTTP_PASSWORD=secret`
+- **THEN** `vncd` exits with an error that names `WEB_PASSWORD`, and nothing listens on the web port
 
 #### Scenario: Both set
 - **WHEN** the container runs with `WEB_PASSWORD=a` and `HTTP_PASSWORD=b`
-- **THEN** the password `a` logs in, `b` is refused, and the log says `HTTP_PASSWORD` is ignored
+- **THEN** the password `a` logs in and `b` is refused
 
 #### Scenario: No web password
-- **WHEN** neither variable is set
+- **WHEN** neither `WEB_PASSWORD` nor `HTTP_PASSWORD` is set
 - **THEN** the page and the API are served without a login, as before
 
 ### Requirement: Login page and sessions
@@ -479,7 +468,7 @@ When nothing accepts connections on 127.0.0.1:9222, `vncd` SHALL start Chromium 
 - **THEN** every `webSocketDebuggerUrl` in the answer starts with `wss://example.com/desk/api/browser/devtools/page/`
 
 ### Requirement: Agent API on by default
-The agent endpoints `/api/screenshot`, `/api/input`, `/api/windows` and `/api/mcp` SHALL be served unless `AGENT_API` is `false` (also `0` or `no`); when it is, they SHALL answer 404. They SHALL be subject to `HTTP_PASSWORD` and `RELATIVE_URL_ROOT` like the other API paths. A request whose `Origin` header names a host other than the `Host` header SHALL be refused with 403, and a `POST` whose `Content-Type` is not `application/json` SHALL be refused with 415.
+The agent endpoints `/api/screenshot`, `/api/input`, `/api/windows` and `/api/mcp` SHALL be served unless `AGENT_API` is `false` (also `0` or `no`); when it is, they SHALL answer 404. They SHALL be subject to the web password and `RELATIVE_URL_ROOT` like the other API paths. A request whose `Origin` header names a host other than the `Host` header SHALL be refused with 403, and a `POST` whose `Content-Type` is not `application/json` SHALL be refused with 415.
 
 #### Scenario: Enabled by default
 - **WHEN** the container runs without `AGENT_API` and a client requests `/api/screenshot`
@@ -494,5 +483,35 @@ The agent endpoints `/api/screenshot`, `/api/input`, `/api/windows` and `/api/mc
 - **THEN** the response is 403 and no input is sent to the desktop
 
 #### Scenario: Authentication
-- **WHEN** the agent API is on, `HTTP_PASSWORD` is set and a client posts to `/api/mcp` without credentials
+- **WHEN** the agent API is on, `WEB_PASSWORD` is set and a client posts to `/api/mcp` without credentials
 - **THEN** the response is 401
+
+### Requirement: Browser API at the root
+When the agent API is on, `vncd` SHALL also serve `/json`, every path under `/json/` and every path under `/devtools/` as the Browser API serves the same path under `/api/browser/`, under `RELATIVE_URL_ROOT` like the other paths, with the same password, cross-site refusal and end of WebSocket with the session. JSON answers SHALL carry WebSocket URLs under `/api/browser/`. When the agent API is off these paths SHALL answer 404.
+
+#### Scenario: Client that drops the path
+- **WHEN** the container runs with no `WEB_PASSWORD` and `agent-browser --cdp http://localhost:6080 open https://example.com` runs
+- **THEN** the page opens in the Chromium window on the desktop
+
+#### Scenario: Password still required
+- **WHEN** `WEB_PASSWORD` is set and a client requests `/json/version` with no credentials
+- **THEN** the answer is 401 and nothing reaches Chromium
+
+#### Scenario: Agent API off
+- **WHEN** `AGENT_API=false` and a client requests `/json/version`
+- **THEN** the answer is 404
+
+### Requirement: Browser API password in the URL
+The Browser API paths, under `/api/browser` and at the root, SHALL also accept the web password as the query parameter `token`, with the same rate limit as a password in a header. `vncd` SHALL remove `token` from the query before forwarding the request to Chromium. No other path SHALL accept `token`.
+
+#### Scenario: agent-browser with a password
+- **WHEN** `WEB_PASSWORD=secret` is set and `agent-browser --cdp "ws://localhost:6080/api/browser/devtools/browser/<id>?token=secret" open https://example.com` runs
+- **THEN** the page opens in the Chromium window on the desktop
+
+#### Scenario: Token kept from Chromium
+- **WHEN** a client sends `PUT /api/browser/json/new?about:blank&token=secret`
+- **THEN** Chromium gets `/json/new?about:blank`
+
+#### Scenario: Other paths
+- **WHEN** a client requests `/api/state?token=secret` with no other credentials
+- **THEN** the answer is 401

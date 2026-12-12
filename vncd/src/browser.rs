@@ -332,7 +332,17 @@ fn error(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 /// Serve one `/api/browser/...` request.
-pub async fn proxy(browser: &Browser, cfg: &Config, mut req: Request, end: SessionEnd) -> Response {
+/// Called when a WebSocket client is spliced to Chromium; what it returns
+/// is dropped when the connection ends.
+pub type OnOpen = Box<dyn FnOnce() -> Box<dyn Send> + Send>;
+
+pub async fn proxy(
+    browser: &Browser,
+    cfg: &Config,
+    mut req: Request,
+    end: SessionEnd,
+    on_open: Option<OnOpen>,
+) -> Response {
     let path = req.uri().path();
     let rest = path.strip_prefix(PREFIX).unwrap_or(path);
     let rest = if rest.is_empty() { "/" } else { rest };
@@ -362,7 +372,7 @@ pub async fn proxy(browser: &Browser, cfg: &Config, mut req: Request, end: Sessi
             }
         }
         let on_upgrade = hyper::upgrade::on(&mut req);
-        return websocket(tcp, browser.port, &target, &extra, on_upgrade, end).await;
+        return websocket(tcp, browser.port, &target, &extra, on_upgrade, end, on_open).await;
     }
     let (base_scheme, base) = public_base(req.headers(), cfg.relative_url_root.as_deref());
     let method = req.method().to_string();
@@ -434,6 +444,7 @@ async fn websocket(
     extra: &[(String, String)],
     on_upgrade: hyper::upgrade::OnUpgrade,
     end: SessionEnd,
+    on_open: Option<OnOpen>,
 ) -> Response {
     let head = tokio::time::timeout(IO_TIMEOUT, async {
         tcp.write_all(&request_head("GET", target, port, extra))
@@ -474,6 +485,7 @@ async fn websocket(
                 return;
             }
         };
+        let _open = on_open.map(|f| f());
         let mut client = TokioIo::new(client);
         if !early.is_empty() && client.write_all(&early).await.is_err() {
             return;

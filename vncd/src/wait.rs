@@ -322,8 +322,8 @@ pub mod tests {
         fn screen_size(&self) -> Result<(u32, u32)> {
             Ok((W, H))
         }
-        fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
-            Screenshot::from_rgb(&gray(200).rgb, W, H, max)
+        fn picture(&self) -> Result<Picture> {
+            Ok(gray(200))
         }
         fn run(&self, _: &[Step]) -> Result<()> {
             Ok(())

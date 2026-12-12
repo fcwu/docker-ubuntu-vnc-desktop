@@ -37,9 +37,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-use crate::agent::{
-    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, Window, WindowList,
-};
+use crate::agent::{self, Agent, Picture, PixelFormat, Step, Watch, Window, WindowList};
 use crate::webrtc::capture::{Capture, Frame};
 use crate::wlime::Ime;
 use crate::wlkeys::{self, Page};
@@ -79,12 +77,16 @@ impl Agent for WlAgent {
         self.session()?.size()
     }
 
-    fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
+    fn picture(&self) -> Result<Picture> {
         let mut cap = Capture::connect(&self.socket)?;
         let frame = cap
             .grab(false, Instant::now() + Duration::from_secs(2))?
             .context("labwc sent no screen picture in time")?;
-        Screenshot::from_rgb(&frame_rgb(&frame)?, frame.width, frame.height, max)
+        Ok(Picture {
+            width: frame.width,
+            height: frame.height,
+            rgb: frame_rgb(&frame)?,
+        })
     }
 
     fn watch(&self) -> Result<Box<dyn Watch>> {

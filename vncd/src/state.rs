@@ -15,6 +15,7 @@ use crate::clipboard::ClipboardHub;
 use crate::config::{Config, DISPLAY, Resolution};
 use crate::procs;
 use crate::programs;
+use crate::record::Recorder;
 use crate::supervisor::Supervisor;
 use crate::webrtc::WebRtc;
 use crate::wlrandr;
@@ -138,6 +139,8 @@ pub struct AppState {
     pub clipboard: Arc<ClipboardHub>,
     /// Screenshots and input for the agent API.
     pub agent: Arc<dyn Agent>,
+    /// Action recording around agent and person input.
+    pub recorder: Arc<Recorder>,
     /// The WebRTC socket, in the labwc flavor when its port could be bound.
     webrtc: std::sync::OnceLock<Arc<WebRtc>>,
     event: watch::Sender<u64>,
@@ -162,6 +165,8 @@ pub struct StateConfig {
     pub webrtc_available: bool,
     /// A web password guards the page, so the dock offers to log out.
     pub web_password: bool,
+    /// The recording mode, which `/api/record` can change.
+    pub record_mode: crate::record::Mode,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq)]
@@ -200,6 +205,7 @@ impl AppState {
     ) -> Arc<Self> {
         let (event, _) = watch::channel(0);
         Arc::new(Self {
+            recorder: Recorder::new(cfg.record.clone(), agent.clone()),
             resolution: Mutex::new(cfg.initial_resolution()),
             cfg,
             desktop,
@@ -301,6 +307,7 @@ impl AppState {
                 size_changed_count: self.size_changed_count.load(Ordering::SeqCst),
                 webrtc_available: self.webrtc().is_some(),
                 web_password: self.cfg.web_password.is_some(),
+                record_mode: self.recorder.mode(),
             },
             agent_paused: self.activity.paused(),
             agent_action: self.activity.last(),

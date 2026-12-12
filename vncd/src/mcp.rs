@@ -26,6 +26,7 @@ use crate::clipboard::{self, ClipboardHub, Origin};
 use crate::config::Config;
 use crate::exec;
 use crate::homefs::{self, Home};
+use crate::record;
 use crate::state::AppState;
 
 /// Protocol versions this server speaks, newest first.
@@ -51,7 +52,21 @@ fn pair() -> Value {
     json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2})
 }
 
+/// Every tool takes `note`, the agent's reason, for the action log.
 pub fn tools() -> Value {
+    let mut tools = tool_list();
+    if let Some(list) = tools.as_array_mut() {
+        for t in list {
+            t["inputSchema"]["properties"]["note"] = json!({
+                "type": "string",
+                "description": "Why you take this step, e.g. \"open the login form\". Shown in the activity log.",
+            });
+        }
+    }
+    tools
+}
+
+fn tool_list() -> Value {
     let mut click = point_props();
     click["button"] = button_prop();
     click["count"] =
@@ -407,6 +422,7 @@ fn clipboard_set_tool(hub: &ClipboardHub, args: Value) -> Value {
 async fn call(state: Arc<AppState>, name: &str, args: Value) -> Option<Value> {
     let agent: Arc<dyn Agent> = state.agent.clone();
     let gate: &dyn InputGate = state.as_ref();
+    let recorder = state.recorder.clone();
     // Tools that change the desktop wait for the user to resume; reads
     // keep working.
     if gate.paused()
@@ -424,6 +440,26 @@ async fn call(state: Arc<AppState>, name: &str, args: Value) -> Option<Value> {
         )
     {
         return Some(paused_error());
+    }
+    let (args, note) = match args {
+        Value::Object(mut o) => {
+            let note = o.remove("note");
+            (
+                Value::Object(o),
+                note.and_then(|n| n.as_str().map(str::to_owned)),
+            )
+        }
+        v => (v, None),
+    };
+    // Commands, files and the clipboard act on the desktop like input.
+    if let Some(input) = record::tool_input(
+        name,
+        &args,
+        note.as_deref(),
+        recorder.text(),
+        record::now_ms(),
+    ) {
+        recorder.agent_input(vec![input]).await;
     }
     match name {
         "exec" => Some(exec_tool(&state.cfg, args).await),
@@ -505,12 +541,28 @@ async fn call(state: Arc<AppState>, name: &str, args: Value) -> Option<Value> {
                 Ok(a) => a,
                 Err(e) => return Some(tool_error(format!("invalid arguments: {e}"))),
             };
-            let done = action.clone();
-            let run = move || {
-                let steps = agent::plan(&[action], agent.screen_size()?)?;
-                agent.run(&steps)
+            let size = match blocking({
+                let agent = agent.clone();
+                move || agent.screen_size()
+            })
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => return Some(tool_error(format!("{e:#}"))),
             };
-            Some(match blocking(run).await {
+            let steps = match agent::plan(std::slice::from_ref(&action), size) {
+                Ok(s) => s,
+                Err(e) => return Some(tool_error(format!("{e:#}"))),
+            };
+            let done = action.clone();
+            let inputs = record::agent_inputs(
+                &[action],
+                note.as_deref(),
+                recorder.text(),
+                record::now_ms(),
+            );
+            recorder.agent_input(inputs).await;
+            Some(match blocking(move || agent.run(&steps)).await {
                 Ok(()) => {
                     gate.acted(&[done]);
                     json!({"content": [{"type": "text", "text": "done"}]})

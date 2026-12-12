@@ -118,6 +118,22 @@ impl Thumb {
         false
     }
 
+    /// Percent of cells whose gray value changed by [`CELL_DELTA`] or
+    /// more, for recording, which keeps a frame above a set percentage.
+    /// Pictures of different sizes differ completely.
+    pub fn changed_percent(&self, other: &Thumb) -> f64 {
+        if (self.width, self.height) != (other.width, other.height) || self.cells.is_empty() {
+            return 100.0;
+        }
+        let changed = self
+            .cells
+            .iter()
+            .zip(&other.cells)
+            .filter(|(x, y)| x.abs_diff(**y) >= CELL_DELTA)
+            .count();
+        changed as f64 * 100.0 / self.cells.len() as f64
+    }
+
     /// Whether `region` covers any of the picture.
     pub fn contains(&self, region: Region) -> bool {
         self.span(Some(region)).is_some()
@@ -143,6 +159,7 @@ pub struct Outcome {
 /// The state of one wait. Call [`Waiter::frame`] with each picture and
 /// [`Waiter::tick`] when [`Waiter::deadline`] passed without one; either
 /// returns the outcome once the wait is over.
+#[derive(Debug)]
 pub struct Waiter {
     until: Until,
     region: Option<Region>,
@@ -333,6 +350,28 @@ mod tests {
         assert!(!thumb(&a).differs(&thumb(&b), None));
         assert!(thumb(&a).differs(&thumb(&b), Some(bar)));
         assert!(!thumb(&a).differs(&thumb(&b), Some(elsewhere)));
+    }
+
+    #[test]
+    fn changed_percent_counts_cells() {
+        let a = thumb(&screen());
+        assert_eq!(a.changed_percent(&a), 0.0);
+        let mut faint = screen();
+        fill(&mut faint, 0, 0, W, H, 230);
+        assert_eq!(a.changed_percent(&thumb(&faint)), 0.0);
+        // The cursor and the clock stay far below recording's 0.1%.
+        let mut noise = screen();
+        fill(&mut noise, 403, 205, 2, 17, 0);
+        fill(&mut noise, 1230, 6, 7, 12, 30);
+        fill(&mut noise, 1240, 6, 7, 12, 30);
+        assert!(a.changed_percent(&thumb(&noise)) < 0.1);
+        // A 104x80 menu on cell borders: 13x10 of the 160x100 cells.
+        let mut menu = screen();
+        fill(&mut menu, 400, 240, 104, 80, 255);
+        fill(&mut menu, 400, 240, 104, 80, 60);
+        assert!((a.changed_percent(&thumb(&menu)) - 0.8125).abs() < 1e-9);
+        let small = Thumb::from_rgb(&vec![220; 640 * 480 * 3], 640, 480);
+        assert_eq!(a.changed_percent(&small), 100.0);
     }
 
     #[test]

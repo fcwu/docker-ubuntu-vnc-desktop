@@ -12,9 +12,7 @@ use tracing::{debug, warn};
 use super::Gnome;
 use super::mutter::{AXIS_HORIZONTAL, AXIS_VERTICAL, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use super::screen::Screen;
-use crate::agent::{
-    self, Agent, Bounds, Picture, PixelFormat, Screenshot, Step, Watch, Window, WindowList,
-};
+use crate::agent::{self, Agent, Picture, PixelFormat, Step, Watch, Window, WindowList};
 use crate::webrtc::capture::Frame;
 
 /// How long keys sent to Mutter take to reach the focused program.
@@ -189,9 +187,13 @@ impl Agent for GnomeAgent {
         Ok((f.width, f.height))
     }
 
-    fn screenshot(&self, max: Bounds) -> Result<Screenshot> {
+    fn picture(&self) -> Result<Picture> {
         let f = self.frame()?;
-        Screenshot::from_rgb(&frame_rgb(&f)?, f.width, f.height, max)
+        Ok(Picture {
+            width: f.width,
+            height: f.height,
+            rgb: frame_rgb(&f)?,
+        })
     }
 
     fn watch(&self) -> Result<Box<dyn Watch>> {

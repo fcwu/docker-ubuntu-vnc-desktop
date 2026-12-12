@@ -124,6 +124,8 @@ pub struct Config {
     /// `AGENT_API`, on unless set false: serve screenshots, input
     /// injection, the window list, the MCP endpoint and the Browser API.
     pub agent_api: bool,
+    /// `RECORD*` and `ACTION_LOG_DIR`: action recording.
+    pub record: crate::record::Settings,
 }
 
 impl Config {
@@ -207,6 +209,7 @@ impl Config {
                 .map(|v| parse_bool("AGENT_API", &v))
                 .transpose()?
                 .unwrap_or(true),
+            record: crate::record::Settings::parse(get)?,
             user,
             home,
         })
@@ -256,7 +259,7 @@ fn is_valid_username(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-fn parse_bool(key: &str, v: &str) -> Result<bool> {
+pub fn parse_bool(key: &str, v: &str) -> Result<bool> {
     match v.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),

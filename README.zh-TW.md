@@ -243,9 +243,15 @@ curl -H 'Authorization: Bearer secret' http://localhost:6080/api/windows
 
 ### Browser API
 
-桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。Playwright 這類瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。
+桌面上的 Chromium 也會開放 [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/)（CDP），透過 web port 的 `/api/browser` 連線。瀏覽器工具就能用網頁結構和元素參照操作，不用靠像素，操作的也是使用者正在看的那個視窗。有三種用法：
 
-在桌面自己的 MCP server 之外，再加上 [Playwright MCP](https://github.com/microsoft/playwright-mcp)：
+| | 適合 | 網頁密碼 |
+|---|---|---|
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | 支援 MCP 的 agent，例如 Claude Code | `Authorization` header |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) CLI | 只有 shell 的 agent：script、`claude -p`、Codex | WebSocket URL 帶 `token` |
+| 直接用 CDP | 自己寫程式，例如 Playwright、Puppeteer | `Authorization` header |
+
+Playwright MCP 在桌面自己的 MCP server 之外，再給 agent 一組瀏覽器工具。它的回應會附上頁面 snapshot，比較佔 context：
 
 ```shell
 claude mcp add browser -- npx @playwright/mcp@latest \
@@ -253,7 +259,18 @@ claude mcp add browser -- npx @playwright/mcp@latest \
   --cdp-header "Authorization: Bearer secret"
 ```
 
-也可以在 Playwright 程式裡連：
+agent-browser 是 shell 指令，任何 agent 都能跑，snapshot 也是 agent 需要時才拿。它不能帶 header，`http://` 位址的路徑也會被丟掉，所以要給完整的 WebSocket URL，密碼放在 `token`：
+
+```shell
+WS=$(curl -s -H 'Authorization: Bearer secret' \
+  http://localhost:6080/api/browser/json/version | jq -r .webSocketDebuggerUrl)
+agent-browser --cdp "$WS?token=secret" open https://example.com
+agent-browser snapshot
+```
+
+沒設 `WEB_PASSWORD` 時，`agent-browser --cdp http://localhost:6080` 就夠了。這時 port 只開給本機：`-p 127.0.0.1:6080:80`。
+
+自己寫的程式就跟連一般 Chromium 一樣：
 
 ```js
 const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser', {
@@ -262,7 +279,8 @@ const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser
 ```
 
 - Chromium 沒開時，第一個請求會在桌面上把它開起來。如果已經開著一個用別的方式啟動的 Chromium，請求會回 503，把它關掉再試一次。
-- Chromium 只在容器內的 127.0.0.1:9222 監聽，agent 透過 web port 加上網頁密碼連進來。
+- Chromium 只在容器內的 127.0.0.1:9222 監聽，agent 透過 web port 加上網頁密碼連進來。同樣的路徑也在根目錄提供（`/json/version`、`/devtools/...`），給會丟掉路徑的 client 用。
+- `token` 只在這些路徑有效。密碼會留在 shell history 和 process 列表裡，client 能帶 header 時優先用 header。
 - CDP 能控制整個瀏覽器，包括這個 profile 的 cookie 和已儲存的密碼。
 
 ### 保留瀏覽器登入狀態

@@ -98,7 +98,13 @@ async fn require_access(State(auth): State<Arc<Auth>>, mut req: Request, next: N
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(auth::header_password);
+        .and_then(auth::header_password)
+        .or_else(|| {
+            is_browser_path(&path)
+                .then(|| url_token(req.uri()))
+                .flatten()
+                .map(String::into_bytes)
+        });
     if let Some(pw) = password {
         match auth.guess(peer_ip(&req), &pw).await {
             Guess::Right => {
@@ -111,7 +117,8 @@ async fn require_access(State(auth): State<Arc<Auth>>, mut req: Request, next: N
     }
     let page = req.method() == axum::http::Method::GET
         && !path.starts_with("/api/")
-        && path != "/websockify";
+        && path != "/websockify"
+        && !is_browser_path(&path);
     if page {
         let mut res = (StatusCode::UNAUTHORIZED, Html(LOGIN_PAGE)).into_response();
         res.headers_mut()
@@ -119,6 +126,24 @@ async fn require_access(State(auth): State<Arc<Auth>>, mut req: Request, next: N
         return res;
     }
     StatusCode::UNAUTHORIZED.into_response()
+}
+
+/// Paths of the Browser API, under `/api/browser` or at the root.
+fn is_browser_path(p: &str) -> bool {
+    let under = |prefix: &str| {
+        p.strip_prefix(prefix)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    under(browser::PREFIX) || under("/json") || p.starts_with("/devtools/")
+}
+
+/// The web password in a `token` query parameter. Only the Browser API
+/// takes it, for CDP clients that cannot send headers.
+fn url_token(uri: &axum::http::Uri) -> Option<String> {
+    Query::<std::collections::HashMap<String, String>>::try_from_uri(uri)
+        .ok()?
+        .0
+        .remove("token")
 }
 
 /// Ends a WebSocket when the session that opened it ends.
@@ -285,6 +310,10 @@ fn app_with(
         .route("/api/mcp", post(api_mcp).get(mcp_get))
         .route("/api/browser", any(api_browser))
         .route("/api/browser/{*rest}", any(api_browser))
+        // The same at the root, for CDP clients that drop the URL path.
+        .route("/json", any(api_browser))
+        .route("/json/{*rest}", any(api_browser))
+        .route("/devtools/{*rest}", any(api_browser))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), agent_guard));
     let type_route = Router::new()
         .route("/api/type", post(api_type))
@@ -1458,6 +1487,89 @@ mod tests {
         let (status, _, body) = call(&none, version(), "").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(body.contains("DevTools port"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn browser_api_at_the_root() {
+        use tokio_tungstenite::tungstenite::Message as M;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let (port, seen) = fake_devtools().await;
+        let (svc, _d) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
+        let req = Request::builder()
+            .uri("/json/version")
+            .header(header::HOST, "localhost:6080")
+            .header(header::AUTHORIZATION, "Bearer pw");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            v["webSocketDebuggerUrl"],
+            "ws://localhost:6080/api/browser/devtools/browser/b1"
+        );
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/json/new?about:blank")
+            .header(header::AUTHORIZATION, "Bearer pw");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("about:blank"), "{body}");
+        let before = seen.lock().unwrap().len();
+        let bare = Request::builder().uri("/json/version");
+        assert_eq!(call(&svc, bare, "").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(seen.lock().unwrap().len(), before);
+
+        let addr = serve(svc.clone()).await;
+        let mut req = format!("ws://{addr}/devtools/browser/b1")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert(header::AUTHORIZATION, "Bearer pw".parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut ws = tokio_tungstenite::client_async(req, tcp).await.unwrap().0;
+        ws.send(M::Text("hi".into())).await.unwrap();
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(m, M::Text("echo hi".into()));
+
+        let (off, _d2) = browser_app(&[("AGENT_API", "false")], port);
+        let req = Request::builder().uri("/json/version");
+        assert_eq!(call(&off, req, "").await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn browser_api_takes_the_password_as_token() {
+        use tokio_tungstenite::tungstenite::Message as M;
+        let (port, _) = fake_devtools().await;
+        let (svc, _d) = browser_app(&[("AGENT_API", "true"), ("WEB_PASSWORD", "pw")], port);
+        // The token never reaches Chromium.
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/browser/json/new?about:blank&token=pw");
+        let (status, _, body) = call(&svc, req, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["query"], "about:blank");
+        let wrong = Request::builder().uri("/json/version?token=nope");
+        assert_eq!(call(&svc, wrong, "").await.0, StatusCode::UNAUTHORIZED);
+        // Other paths do not take it.
+        let other = Request::builder().uri("/api/state?token=pw");
+        assert_eq!(call(&svc, other, "").await.0, StatusCode::UNAUTHORIZED);
+        let page = Request::builder().uri("/?token=pw");
+        assert_eq!(call(&svc, page, "").await.0, StatusCode::UNAUTHORIZED);
+
+        let addr = serve(svc.clone()).await;
+        let url = format!("ws://{addr}/devtools/browser/b1?token=pw");
+        let mut ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+        ws.send(M::Text("hi".into())).await.unwrap();
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(m, M::Text("echo hi".into()));
     }
 
     #[tokio::test]

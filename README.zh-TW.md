@@ -265,6 +265,17 @@ const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser
 - Chromium 只在容器內的 127.0.0.1:9222 監聽，agent 透過 web port 加上網頁密碼連進來。
 - CDP 能控制整個瀏覽器，包括這個 profile 的 cookie 和已儲存的密碼。
 
+### 保留瀏覽器登入狀態
+
+Chromium 的 cookie 和登入狀態存在桌面使用者的家目錄，容器刪掉就沒了。要保留就把家目錄掛成 volume：root 是 `/root`，有設 `USER` 時是 `/home/<USER>`。
+
+```shell
+docker run -p 6080:80 -e WEB_PASSWORD=secret \
+  -v deskduet-home:/root -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
+```
+
+`docker stop` 時，`vncd` 會先透過 DevTools protocol 關閉 Chromium，讓它把 cookie 寫回磁碟。請用 `docker stop` 停容器，`docker kill` 會跳過這一步。
+
 ## 疑難排解
 
 1. Chromium crash：給容器更多共享記憶體，`-v /dev/shm:/dev/shm` 或 `--shm-size 2g`，見 https://github.com/fcwu/deskduet/issues/112

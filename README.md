@@ -271,6 +271,17 @@ const browser = await chromium.connectOverCDP('http://localhost:6080/api/browser
 - Chromium listens on 127.0.0.1:9222 inside the container only; agents reach it through the web port with the web password.
 - CDP controls the whole browser, including the cookies and saved passwords of its profile.
 
+### Keeping browser logins
+
+Chromium keeps cookies and logins in the desktop user's home directory, which is gone when the container is removed. Put the home directory on a volume to keep them: `/root`, or `/home/<USER>` when `USER` is set.
+
+```shell
+docker run -p 6080:80 -e WEB_PASSWORD=secret \
+  -v deskduet-home:/root -v /dev/shm:/dev/shm ghcr.io/fcwu/deskduet
+```
+
+On `docker stop`, `vncd` closes Chromium through the DevTools protocol so it writes its cookies first. Stop the container with `docker stop`; `docker kill` skips that.
+
 ## Troubleshooting and FAQ
 
 1. Chromium crashes: give the container more shared memory with `-v /dev/shm:/dev/shm` or `--shm-size 2g`, https://github.com/fcwu/deskduet/issues/112
